@@ -20,4 +20,13 @@ enum SupportConversationPriority: string
 
         return $order[$this->value] >= $order[$minimum->value];
     }
+
+    public function label(): string
+    {
+        return match ($this) {
+            self::Normal => 'Normal',
+            self::High => 'Alta',
+            self::Urgent => 'Urgente',
+        };
+    }
 }

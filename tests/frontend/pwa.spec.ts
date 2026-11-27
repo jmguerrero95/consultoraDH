@@ -79,6 +79,12 @@ describe('PWA manifest', () => {
             }
         }
     });
+    it('does not expose notification badge-72x72 as a launcher icon and defines shortcuts', () => {
+        const srcs = (manifest.icons as { src: string }[]).map((icon) => icon.src);
+        expect(srcs).not.toContain('/icons/badge-72x72.png');
+        expect(Array.isArray(manifest.shortcuts)).toBe(true);
+        expect(manifest.shortcuts.length).toBeGreaterThanOrEqual(3);
+    });
 });
 
 describe('service worker', () => {
@@ -86,6 +92,11 @@ describe('service worker', () => {
         // Two workers fight over the same scope; only the last registration
         // wins, and the other is silently dead code.
         expect(swSource).not.toContain('importScripts');
+    });
+
+    it('handles subscription rotation and controlled update activation', () => {
+        expect(swSource).toContain("addEventListener('pushsubscriptionchange'");
+        expect(swSource).toContain("message.type === 'SKIP_WAITING'");
     });
 
     it('never caches an authenticated API response', () => {

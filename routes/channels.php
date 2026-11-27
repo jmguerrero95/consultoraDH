@@ -104,7 +104,14 @@ Broadcast::channel('support.staff.conversation.{conversationId}', function (User
 
 // Support user presence channel
 Broadcast::channel('support.user.{userId}', function (User $user, string $userId) {
-    return (int) $user->id === (int) $userId;
+    if (! ctype_digit($userId) || (int) $user->id !== (int) $userId) {
+        return false;
+    }
+
+    return [
+        'id' => $user->id,
+        'name' => $user->name,
+    ];
 });
 
 // Support queue channel for queue-level notifications
@@ -113,11 +120,15 @@ Broadcast::channel('support.queue.{queueId}', function (User $user, string $queu
         return false;
     }
 
+    if (! ctype_digit($queueId)) {
+        return false;
+    }
+
     if ($user->hasPermissionTo('support.view_all')) {
         return true;
     }
 
-    return SupportQueueMember::where('queue_id', $queueId)
+    return SupportQueueMember::where('queue_id', (int) $queueId)
         ->where('user_id', $user->id)
         ->exists();
 });

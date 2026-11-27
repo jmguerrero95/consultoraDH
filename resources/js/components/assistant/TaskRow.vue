@@ -52,45 +52,46 @@ function resultSummary(result: Record<string, unknown> | null): string | null {
 </script>
 
 <template>
-    <li class="rounded border border-slate-200 p-3" data-testid="task-row">
-        <div class="flex items-baseline justify-between gap-2">
-            <span class="truncate text-sm font-medium text-slate-800" data-testid="task-name">
+    <li class="border rounded p-3 bg-body" data-testid="task-row">
+        <div class="d-flex align-items-baseline justify-content-between gap-2">
+            <span class="text-truncate small fw-semibold" data-testid="task-name">
                 {{ task.name ?? 'Trabajo' }}
             </span>
 
-            <span class="shrink-0 text-xs text-slate-500" data-testid="task-status">
+            <span class="flex-shrink-0 small text-body-secondary" data-testid="task-status">
                 {{ statusLabel(task.status) }}
             </span>
         </div>
 
         <div
             v-if="!task.finished"
-            class="mt-2 h-1.5 w-full overflow-hidden rounded bg-slate-200"
+            class="progress mt-2"
+            style="height: 0.4rem;"
             role="progressbar"
             :aria-valuenow="task.progress"
             aria-valuemin="0"
             aria-valuemax="100"
             :aria-label="task.name ?? 'Trabajo'"
         >
-            <div class="h-full bg-indigo-600 transition-all" :style="{ width: `${task.progress}%` }"></div>
+            <div class="progress-bar" :style="{ width: `${task.progress}%` }"></div>
         </div>
 
-        <p v-if="task.stage && !task.finished" class="mt-1 text-xs text-slate-500" data-testid="task-stage">
+        <p v-if="task.stage && !task.finished" class="mt-1 mb-0 small text-body-secondary" data-testid="task-stage">
             {{ task.stage }} · {{ task.progress }}%
         </p>
 
-        <p v-if="task.status === 'succeeded'" class="mt-1 text-xs text-emerald-700" data-testid="task-result">
+        <p v-if="task.status === 'succeeded'" class="mt-1 mb-0 small text-success" data-testid="task-result">
             {{ resultSummary(task.result) ?? 'Listo para consultar.' }}
         </p>
 
-        <p v-if="task.error" class="mt-1 text-xs text-red-700" data-testid="task-error">
+        <p v-if="task.error" class="mt-1 mb-0 small text-danger" data-testid="task-error">
             {{ task.error }}
         </p>
 
         <button
             v-if="canCancel(task.status)"
             type="button"
-            class="mt-2 rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
+            class="btn btn-outline-secondary btn-sm mt-2"
             data-testid="task-cancel"
             @click="$emit('cancel', task.id)"
         >

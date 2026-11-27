@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api;
 
+use App\Domain\Support\Events\SupportConversationCreated;
 use App\Http\Controllers\Concerns\NormalizesPagination;
 use App\Http\Controllers\Controller;
 use App\Models\Client;
 use App\Models\SupportConversation;
 use App\Models\SupportInboundEmail;
 use App\Models\SupportMessage;
+use App\Models\SupportQueue;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -26,10 +28,11 @@ class SupportInboundEmailController extends Controller
             ->orderByDesc('created_at');
 
         if ($request->filled('search')) {
-            $query->where(function ($q) use ($request) {
-                $q->where('from_address', 'like', '%'.$request->input('search').'%')
-                    ->orWhere('to_address', 'like', '%'.$request->input('search').'%')
-                    ->orWhere('subject', 'like', '%'.$request->input('search').'%');
+            $needle = addcslashes(trim((string) $request->input('search')), '%_\\');
+            $query->where(function ($q) use ($needle) {
+                $q->where('from_address', 'ilike', '%'.$needle.'%')
+                    ->orWhere('to_address', 'ilike', '%'.$needle.'%')
+                    ->orWhere('subject', 'ilike', '%'.$needle.'%');
             });
         }
 
@@ -53,14 +56,31 @@ class SupportInboundEmailController extends Controller
         $client = Client::find($validated['client_id']);
 
         return DB::transaction(function () use ($email, $client, $validated, $request) {
-            $email->lockForUpdate();
+            $lockedEmail = SupportInboundEmail::query()
+                ->whereKey($email->id)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-            // Create or find existing conversation
+            if (! $lockedEmail->isQuarantined()) {
+                return response()->json(['message' => 'Este correo ya fue procesado'], 409);
+            }
+
+            $queueId = $validated['queue_id'] ?? null;
+            if ($queueId === null) {
+                $defaultQueue = SupportQueue::where('is_default', true)->where('active', true)->first();
+                if ($defaultQueue === null) {
+                    return response()->json([
+                        'message' => 'No hay una cola por defecto configurada. Elija una cola.',
+                        'code' => 'no_default_queue',
+                    ], 409);
+                }
+                $queueId = $defaultQueue->id;
+            }
+
+            // Create conversation bound to a real queue so it appears in the inbox
             $conversation = SupportConversation::create([
                 'client_id' => $client->id,
-                // `nullable` means the key is absent when the caller does not
-                // name a queue, so it cannot be read by key.
-                'queue_id' => $validated['queue_id'] ?? null,
+                'queue_id' => $queueId,
                 'subject' => $validated['subject'],
                 'status' => 'waiting_staff',
                 'priority' => 'normal',
@@ -69,27 +89,36 @@ class SupportInboundEmailController extends Controller
             ]);
 
             // Create the message from the inbound email
-            SupportMessage::create([
+            $message = SupportMessage::create([
                 'conversation_id' => $conversation->id,
                 'author_user_id' => null,
                 'sender_kind' => 'external',
                 'message_kind' => 'message',
                 'channel' => 'email',
-                'body_text' => $email->body_text,
+                'body_text' => $lockedEmail->body_text,
                 'client_visible' => true,
-                'external_message_id' => $email->external_message_id,
-                'ingress_fingerprint' => $email->ingress_fingerprint,
-                'email_from' => $email->from_address,
-                'email_to' => $email->to_address,
+                'external_message_id' => $lockedEmail->external_message_id,
+                'ingress_fingerprint' => $lockedEmail->ingress_fingerprint,
+                'email_from' => $lockedEmail->from_address,
+                'email_to' => $lockedEmail->to_address,
             ]);
 
-            $email->status = 'linked';
-            $email->linked_conversation_id = $conversation->id;
-            $email->linked_by = $request->user()->id;
-            $email->linked_at = now();
-            $email->save();
+            $conversation->update([
+                'last_message_id' => $message->id,
+                'last_message_at' => $message->created_at ?? now(),
+            ]);
 
-            return response()->json($conversation->load('client', 'queue'));
+            $lockedEmail->status = 'linked';
+            $lockedEmail->linked_conversation_id = $conversation->id;
+            $lockedEmail->linked_by = $request->user()->id;
+            $lockedEmail->linked_at = now();
+            $lockedEmail->save();
+
+            DB::afterCommit(function () use ($conversation, $request): void {
+                event(new SupportConversationCreated($conversation->fresh(['client', 'queue', 'assignee']), $request->user()));
+            });
+
+            return response()->json($conversation->fresh(['client', 'queue']));
         });
     }
 

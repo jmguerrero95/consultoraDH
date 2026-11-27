@@ -35,78 +35,101 @@ onMounted(async () => {
         cargando.value = false;
     }
 });
+function affiliationLabel(type: string): string {
+    return {
+        EPS: 'EPS (Salud)',
+        AFP: 'AFP (Pensión)',
+        ARL: 'ARL (Riesgos laborales)',
+        CCF: 'Caja de Compensación Familiar',
+    }[type] ?? type;
+}
 </script>
 
 <template>
     <div>
-        <h1 class="h4 mb-3">Mis relaciones</h1>
+        <header class="cdh-page-header">
+            <div>
+                <h1 class="cdh-page-header__title">Mis empresas y afiliaciones</h1>
+                <p class="cdh-page-header__subtitle">
+                    Vínculos laborales y entidades de seguridad social registrados en su perfil.
+                </p>
+            </div>
+        </header>
 
         <AppAlert v-if="errorMessage" variant="danger" :message="errorMessage" class="mb-3" />
-        <AppLoading v-if="cargando" />
+        <AppLoading v-if="cargando" label="Cargando información…" />
 
-        <div v-else class="card mb-3">
-            <div class="card-header">
-                <h2 class="h6 mb-0">Empresas</h2>
-            </div>
-            <div v-if="relaciones.length === 0" class="card-body">
-                <AppEmptyState title="Sin relaciones" description="No hay empresas registradas." />
-            </div>
-            <div v-else class="table-responsive">
-                <table class="table table-sm align-middle mb-0">
-                    <caption class="visually-hidden">Relaciones con empresas</caption>
-                    <thead>
-                        <tr>
-                            <th scope="col">Empresa</th>
-                            <th scope="col">NIT</th>
-                            <th scope="col">Cargo</th>
-                            <th scope="col">Desde</th>
-                            <th scope="col">Hasta</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr v-for="r in relaciones" :key="r.id">
-                            <td>{{ r.company_name }}</td>
-                            <td>{{ r.company_tax_id_label ?? r.company_tax_id ?? '—' }}</td>
-                            <td>{{ r.job_title ?? '—' }}</td>
-                            <td>{{ fecha(r.started_on) }}</td>
-                            <td>{{ r.ended_on ? fecha(r.ended_on) : 'Vigente' }}</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
+        <div v-else-if="!errorMessage" class="cdh-stack-4">
+            <section class="cdh-card">
+                <div class="cdh-card__header">
+                    <h2 class="cdh-card__title">Empresas</h2>
+                </div>
+                <div v-if="relaciones.length === 0" class="cdh-card__body">
+                    <AppEmptyState title="Sin relaciones" description="No hay empresas registradas." />
+                </div>
+                <div v-else class="cdh-table-wrap border-0">
+                    <table class="cdh-table">
+                        <caption class="cdh-visually-hidden">Relaciones con empresas</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">Empresa</th>
+                                <th scope="col">NIT</th>
+                                <th scope="col">Cargo</th>
+                                <th scope="col">Desde</th>
+                                <th scope="col">Estado / Hasta</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="r in relaciones" :key="r.id">
+                                <td data-label="Empresa" class="fw-semibold">{{ r.company_name ?? '—' }}</td>
+                                <td data-label="NIT" class="cdh-table__numeric">{{ r.company_tax_id_label ?? r.company_tax_id ?? '—' }}</td>
+                                <td data-label="Cargo">{{ r.job_title ?? '—' }}</td>
+                                <td data-label="Desde" class="cdh-table__numeric">{{ fecha(r.started_on) }}</td>
+                                <td data-label="Estado / Hasta">
+                                    <span v-if="!r.ended_on" class="cdh-badge cdh-badge--success">Vigente</span>
+                                    <span v-else>{{ fecha(r.ended_on) }}</span>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
 
-        <div class="card">
-            <div class="card-header">
-                <h2 class="h6 mb-0">Afiliaciones</h2>
-            </div>
-            <div v-if="afiliaciones.length === 0" class="card-body">
-                <AppEmptyState
-                    title="Sin afiliaciones"
-                    description="No hay afiliaciones registradas."
-                />
-            </div>
-            <div v-else class="table-responsive">
-                <table class="table table-sm align-middle mb-0">
-                    <caption class="visually-hidden">Afiliaciones</caption>
-                    <thead>
-                        <tr>
-                            <th scope="col">Tipo</th>
-                            <th scope="col">Entidad</th>
-                            <th scope="col">Desde</th>
-                            <th scope="col">Hasta</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr v-for="a in afiliaciones" :key="a.id">
-                            <td>{{ a.type }}</td>
-                            <td>{{ a.entity_name ?? '—' }}</td>
-                            <td>{{ fecha(a.started_on) }}</td>
-                            <td>{{ a.ended_on ? fecha(a.ended_on) : 'Vigente' }}</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
+            <section class="cdh-card">
+                <div class="cdh-card__header">
+                    <h2 class="cdh-card__title">Afiliaciones</h2>
+                </div>
+                <div v-if="afiliaciones.length === 0" class="cdh-card__body">
+                    <AppEmptyState
+                        title="Sin afiliaciones"
+                        description="No hay afiliaciones registradas."
+                    />
+                </div>
+                <div v-else class="cdh-table-wrap border-0">
+                    <table class="cdh-table">
+                        <caption class="cdh-visually-hidden">Afiliaciones</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">Tipo</th>
+                                <th scope="col">Entidad</th>
+                                <th scope="col">Desde</th>
+                                <th scope="col">Estado / Hasta</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="a in afiliaciones" :key="a.id">
+                                <td data-label="Tipo" class="fw-semibold">{{ affiliationLabel(a.type) }}</td>
+                                <td data-label="Entidad">{{ a.entity_name ?? '—' }}</td>
+                                <td data-label="Desde" class="cdh-table__numeric">{{ fecha(a.started_on) }}</td>
+                                <td data-label="Estado / Hasta">
+                                    <span v-if="!a.ended_on" class="cdh-badge cdh-badge--success">Vigente</span>
+                                    <span v-else>{{ fecha(a.ended_on) }}</span>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
         </div>
     </div>
 </template>

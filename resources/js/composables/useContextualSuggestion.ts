@@ -1,8 +1,10 @@
+import { getActivePinia } from 'pinia';
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { useSuggestion } from '@/composables/useSuggestion';
 import { contextForRoute } from '@/composables/useSuggestionContext';
+import { useAuthStore } from '@/stores/auth';
 
 import type { AiSuggestionPayload } from '@/services/ai';
 
@@ -50,6 +52,7 @@ export function useContextualSuggestion(
         dismiss: (id: number) => Promise<boolean>;
     } {
     const router = useRouter();
+    const auth = getActivePinia() ? useAuthStore() : null;
     const hint = useSuggestion();
 
     // Resolved from the name the caller passes, not from `useRoute()`.
@@ -79,7 +82,7 @@ export function useContextualSuggestion(
         // never visible while the new one is in flight.
         hint.clear();
 
-        if (context === null) {
+        if (context === null || (auth !== null && !auth.can('ai.use'))) {
             return;
         }
 

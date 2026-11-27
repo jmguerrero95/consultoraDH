@@ -4,16 +4,20 @@ declare(strict_types=1);
 
 namespace App\Domain\Support\Listeners;
 
-use App\Domain\Notifications\DatabaseNotificationService;
 use App\Domain\Support\Events\SupportSlaEventEmitted;
-use App\Jobs\SendTelegramMessage;
+use App\Jobs\SendWebPushNotification;
+use App\Mail\SupportSlaEscalationEmail;
 use App\Models\SupportConversation;
 use App\Models\SupportSlaEvent;
-use App\Models\TelegramEndpoint;
 use App\Models\User;
+use App\Notifications\SupportSlaNotification;
+use App\Services\Telegram\TelegramNotifier;
+use Illuminate\Support\Facades\Mail;
 
 class EscalateSupportSla
 {
+    public function __construct(private readonly ?TelegramNotifier $telegram = null) {}
+
     public function handle(SupportSlaEventEmitted $event): void
     {
         $slaEvent = $event->slaEvent;
@@ -45,29 +49,54 @@ class EscalateSupportSla
 
         // 1. Internal notification to escalation staff
         if ($escalationUser && $escalationUser->status->value === 'active') {
-            DatabaseNotificationService::create(
-                $escalationUser,
+            $breachMessage = $this->buildBreachMessage($slaEvent, $conversation);
+
+            $escalationUser->notify(new SupportSlaNotification(
                 'Incumplimiento SLA',
-                $this->buildBreachMessage($slaEvent, $conversation),
+                $breachMessage,
                 [
                     'type' => 'sla_breach',
                     'conversation_id' => $conversation->id,
                     'metric' => $slaEvent->metric,
                     'level' => 'breach',
-                ]
-            );
+                    'url' => "/soporte/{$conversation->id}",
+                ],
+            ));
+
+            // 2. Email to escalation staff (if configured and active user has email)
+            if ($escalationUser->email) {
+                Mail::to($escalationUser->email)->queue(new SupportSlaEscalationEmail(
+                    "Incumplimiento SLA — Conversación #{$conversation->id}",
+                    $breachMessage,
+                ));
+            }
+
+            // 3. Web Push escalation (no client PII on lock screen)
+            if ($escalationUser->allowsPushCategory('support')) {
+                $queueName = $queue?->name ?? 'Soporte';
+                $metricLabel = $this->metricLabel($slaEvent->metric);
+
+                SendWebPushNotification::dispatch(
+                    (int) $escalationUser->id,
+                    "SLA vencido · {$queueName}",
+                    "Conversación #{$conversation->id} · {$metricLabel} vencida.\nRequiere atención inmediata.",
+                    [
+                        'type' => 'sla_breach',
+                        'category' => 'support',
+                        'conversation_id' => (int) $conversation->id,
+                        'tag' => 'support-conv-'.(int) $conversation->id,
+                        'require_interaction' => true,
+                        'urgency' => 'high',
+                        'bypass_quiet_hours' => true,
+                        'url' => "/soporte/{$conversation->id}",
+                        'private_title' => 'Alerta crítica de SLA · Soporte',
+                        'private_body' => "La conversación #{$conversation->id} superó el tiempo de SLA.",
+                    ],
+                );
+            }
         }
 
-        // 2. Email to escalation staff (if configured and user has email)
-        if ($escalationUser && $escalationUser->email) {
-            SendSupportEscalationEmail::dispatch(
-                $escalationUser->id,
-                $slaEvent->id,
-                'breach'
-            );
-        }
-
-        // 3. Telegram escalation if enabled
+        // 4. Telegram escalation if enabled
         if ($queue && $queue->telegram_escalation_enabled) {
             $this->sendTelegramEscalation($slaEvent, $conversation);
         }
@@ -79,8 +108,7 @@ class EscalateSupportSla
         if ($conversation->assigned_to_user_id) {
             $assignee = User::find($conversation->assigned_to_user_id);
             if ($assignee && $assignee->status->value === 'active') {
-                DatabaseNotificationService::create(
-                    $assignee,
+                $assignee->notify(new SupportSlaNotification(
                     'Advertencia SLA',
                     $this->buildWarningMessage($slaEvent, $conversation),
                     [
@@ -88,10 +116,43 @@ class EscalateSupportSla
                         'conversation_id' => $conversation->id,
                         'metric' => $slaEvent->metric,
                         'level' => 'warning',
-                    ]
-                );
+                        'url' => "/soporte/{$conversation->id}",
+                    ],
+                ));
+
+                if ($assignee->allowsPushCategory('support')) {
+                    $queueName = $conversation->queue?->name ?? 'Soporte';
+                    $metricLabel = $this->metricLabel($slaEvent->metric);
+
+                    SendWebPushNotification::dispatch(
+                        (int) $assignee->id,
+                        "SLA próximo a vencer · {$queueName}",
+                        "Conversación #{$conversation->id} · {$metricLabel} por vencer.",
+                        [
+                            'type' => 'sla_warning',
+                            'category' => 'support',
+                            'conversation_id' => (int) $conversation->id,
+                            'tag' => 'support-conv-'.(int) $conversation->id,
+                            'require_interaction' => false,
+                            'urgency' => 'high',
+                            'url' => "/soporte/{$conversation->id}",
+                            'private_title' => 'Advertencia de SLA · Soporte',
+                            'private_body' => "La conversación #{$conversation->id} está próxima a vencer su SLA.",
+                        ],
+                    );
+                }
             }
         }
+    }
+
+    private function metricLabel(string $metric): string
+    {
+        return match ($metric) {
+            'first_response' => 'Primera respuesta',
+            'next_response' => 'Siguiente respuesta',
+            'resolution' => 'Resolución',
+            default => $metric,
+        };
     }
 
     private function buildBreachMessage(SupportSlaEvent $slaEvent, SupportConversation $conversation): string
@@ -124,23 +185,22 @@ class EscalateSupportSla
 
     private function sendTelegramEscalation(SupportSlaEvent $slaEvent, SupportConversation $conversation): void
     {
-        // An endpoint scoped to this conversation, plus every admin-wide one.
-        // Fetching all endpoints regardless of scope would route a private
-        // conversation's breach into the general operations group.
-        $endpoints = TelegramEndpoint::where('enabled', true)
-            ->where(function ($query) use ($conversation): void {
-                $query->whereNull('conversation_id')
-                    ->orWhere('conversation_id', $conversation->id);
-            })
-            ->whereJsonContains('event_preferences', 'support_sla_breach')
-            ->get();
+        $appUrl = rtrim((string) config('app.url'), '/');
+        $url = $appUrl."/soporte/{$conversation->id}";
+        $message = "🚨 <b>Incumplimiento SLA</b>\n\n".
+            e($this->buildBreachMessage($slaEvent, $conversation)).
+            "\n\n<a href=\"".e($url).'">Ver conversación</a>';
 
-        foreach ($endpoints as $endpoint) {
-            $message = "🚨 *Incumplimiento SLA*\n\n".
-                $this->buildBreachMessage($slaEvent, $conversation).
-                "\n\n<a href='".config('app.url')."/soporte/{$conversation->id}\">Ver conversación</a>";
+        $replyMarkup = str_starts_with($appUrl, 'https://')
+            ? ['inline_keyboard' => [[['text' => '🔗 Abrir conversación', 'url' => $url]]]]
+            : null;
 
-            SendTelegramMessage::dispatch($endpoint->id, $message);
-        }
+        ($this->telegram ?? app(TelegramNotifier::class))->notifyEvent(
+            'support_sla_breach',
+            $message,
+            (int) $conversation->id,
+            'sla:'.(int) $slaEvent->id,
+            $replyMarkup,
+        );
     }
 }

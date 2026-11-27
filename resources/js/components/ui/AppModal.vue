@@ -120,6 +120,16 @@ onBeforeUnmount(() => {
     >
         <div class="cdh-modal__header">
             <h2 :id="titleId" class="cdh-modal__title">{{ title }}</h2>
+
+            <button
+                type="button"
+                class="cdh-modal__close"
+                aria-label="Cerrar ventana"
+                :disabled="busy"
+                @click="requestCancel"
+            >
+                <i class="bi bi-x-lg" aria-hidden="true" />
+            </button>
         </div>
 
         <div :id="bodyId" class="cdh-modal__body">

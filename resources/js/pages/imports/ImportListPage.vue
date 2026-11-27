@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
 import AppAlert from '@/components/ui/AppAlert.vue';
@@ -166,6 +166,13 @@ function schedulePoll(): void {
 
     pollTimer = setTimeout(() => void load(), 3000);
 }
+
+onBeforeUnmount(() => {
+    if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+    }
+});
 
 /**
  * §17.2's local check, before the file is sent anywhere.
@@ -409,23 +416,30 @@ const hint = useContextualSuggestion('imports', () => pagination.value?.total ??
                     </thead>
                     <tbody>
                         <tr v-for="row in imports" :key="row.id">
-                            <th scope="row" class="cdh-table__primary">{{ row.original_filename }}</th>
-                            <td>
+                            <td data-label="Archivo" class="cdh-table__primary">
+                                <RouterLink
+                                    class="cdh-table__link"
+                                    :to="{ name: 'imports.show', params: { id: row.id } }"
+                                >
+                                    {{ row.original_filename }}
+                                </RouterLink>
+                            </td>
+                            <td data-label="Estado">
                                 <span class="cdh-badge" :class="`cdh-badge--${row.status}`">
                                     {{ row.status_label }}
                                 </span>
                             </td>
-                            <td>{{ row.summary?.rows ?? '—' }}</td>
-                            <td>
-                                <span v-if="blockersOf(row) > 0" class="cdh-badge cdh-badge--error">
+                            <td data-label="Filas" class="cdh-table__numeric">{{ row.summary?.rows ?? '—' }}</td>
+                            <td data-label="Bloqueos" class="cdh-table__numeric">
+                                <span v-if="blockersOf(row) > 0" class="cdh-badge cdh-badge--danger">
                                     {{ blockersOf(row) }}
                                 </span>
                                 <span v-else class="cdh-text-muted">0</span>
                             </td>
-                            <td>{{ formatDate(row.created_at) }}</td>
-                            <td>{{ row.created_by ?? '—' }}</td>
-                            <td>{{ appliedCount(row) }}</td>
-                            <td class="cdh-table__actions">
+                            <td data-label="Fecha">{{ formatDate(row.created_at) }}</td>
+                            <td data-label="Usuario">{{ row.created_by ?? '—' }}</td>
+                            <td data-label="Aplicadas" class="cdh-table__numeric">{{ appliedCount(row) }}</td>
+                            <td data-label="Acciones" class="cdh-table__actions">
                                 <RouterLink
                                     class="cdh-link"
                                     :to="{ name: 'imports.show', params: { id: row.id } }"

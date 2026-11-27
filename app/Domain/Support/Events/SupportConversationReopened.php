@@ -44,6 +44,11 @@ class SupportConversationReopened implements AuditableEvent, ShouldBroadcast, Su
         ];
     }
 
+    public function broadcastAs(): string
+    {
+        return 'conversation.reopened';
+    }
+
     public function broadcastWith(): array
     {
         return [

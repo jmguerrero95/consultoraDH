@@ -31,6 +31,7 @@ use App\Http\Controllers\Api\ProfileController;
 use App\Http\Controllers\Api\PushController;
 use App\Http\Controllers\Api\ReceivableController;
 use App\Http\Controllers\Api\ReportController;
+use App\Http\Controllers\Api\SamuelController;
 use App\Http\Controllers\Api\SettingsController;
 use App\Http\Controllers\Api\SocialSecurityEntityController;
 use App\Http\Controllers\Api\SuggestionController;
@@ -97,10 +98,18 @@ foreach ([
     'conversation',
     'queue',
     'endpoint',
-    'rule',
     'email',
     'subscription',
     'attachment',
+    'observation',
+    'file',
+    'import',
+    'issue',
+    'artifact',
+    'suggestion',
+    'proposal',
+    'mcp_token',
+    'mapping',
 ] as $parameter) {
     Route::pattern($parameter, '[0-9]+');
 }
@@ -150,6 +159,12 @@ Route::middleware(['signed', 'throttle:api'])->group(function (): void {
         ->name('api.push.reminders.ack');
     Route::post('/push/reminders/{task}/dismiss', [PushController::class, 'dismiss'])
         ->name('api.push.reminders.dismiss');
+    Route::post('/push/reminders/{task}/snooze', [PushController::class, 'snooze'])
+        ->name('api.push.reminders.snooze');
+    Route::post('/push/reminders/{task}/complete', [PushController::class, 'completeTask'])
+        ->name('api.push.reminders.complete');
+    Route::post('/push/support/{conversation}/read', [PushController::class, 'markSupportRead'])
+        ->name('api.push.support.read');
 });
 
 /*
@@ -761,8 +776,12 @@ Route::middleware(['auth', 'auth.session', 'user.active', 'throttle:api'])->grou
         Route::get('/notifications', [NotificationController::class, 'index'])->name('api.notifications.index');
         Route::get('/notifications/unread-count', [NotificationController::class, 'unreadCount'])->name('api.notifications.unread-count');
         Route::post('/notifications/read-all', [NotificationController::class, 'markAllRead'])->name('api.notifications.read-all');
-        Route::post('/notifications/{notification}/dismiss-task', [NotificationController::class, 'dismissTaskFromNotification'])->name('api.notifications.dismiss-task');
-        Route::post('/notifications/{notification}/read', [NotificationController::class, 'markRead'])->name('api.notifications.read');
+        Route::post('/notifications/{notification}/dismiss-task', [NotificationController::class, 'dismissTaskFromNotification'])
+            ->whereUuid('notification')
+            ->name('api.notifications.dismiss-task');
+        Route::post('/notifications/{notification}/read', [NotificationController::class, 'markRead'])
+            ->whereUuid('notification')
+            ->name('api.notifications.read');
     });
 
     Route::middleware('can:reports.schedule')->group(function (): void {
@@ -794,6 +813,8 @@ Route::middleware(['auth', 'auth.session', 'user.active', 'throttle:api'])->grou
          */
         Route::get('/support/conversations/{conversation}/attachments/{attachment}', [SupportConversationController::class, 'downloadAttachment'])
             ->name('api.support.conversations.attachments.download');
+        Route::post('/support/conversations/{conversation}/read', [SupportConversationController::class, 'markRead'])
+            ->name('api.support.conversations.read');
         Route::get('/support/queues', [SupportQueueController::class, 'index'])
             ->name('api.support.queues.index');
     });
@@ -821,8 +842,6 @@ Route::middleware(['auth', 'auth.session', 'user.active', 'throttle:api'])->grou
             ->name('api.support.conversations.attachments.store');
         Route::post('/support/conversations/{conversation}/notes', [SupportConversationController::class, 'addNote'])
             ->name('api.support.conversations.notes.store');
-        Route::post('/support/conversations/{conversation}/read', [SupportConversationController::class, 'markRead'])
-            ->name('api.support.conversations.read');
     });
 
     Route::middleware('can:support.assign')->group(function (): void {
@@ -912,6 +931,8 @@ Route::middleware(['auth', 'auth.session', 'user.active', 'throttle:api'])->grou
             ->name('api.push.devices.index');
         Route::post('/push/subscriptions', [PushController::class, 'store'])
             ->name('api.push.subscriptions.store');
+        Route::delete('/push/subscriptions/current', [PushController::class, 'destroyCurrent'])
+            ->name('api.push.subscriptions.destroy-current');
         Route::post('/push/devices/{subscription}/test', [PushController::class, 'test'])
             ->name('api.push.devices.test');
         Route::delete('/push/subscriptions/{subscription}', [PushController::class, 'destroy'])
@@ -925,6 +946,10 @@ Route::middleware(['auth', 'auth.session', 'user.active', 'throttle:api'])->grou
             ->name('api.push.overview');
         Route::put('/push/vapid-keys', [PushController::class, 'saveSettings'])
             ->name('api.push.vapid-keys.update');
+        Route::post('/push/vapid-keys/generate', [PushController::class, 'generateVapidKeys'])
+            ->name('api.push.vapid-keys.generate');
+        Route::delete('/push/devices/failed', [PushController::class, 'purgeFailed'])
+            ->name('api.push.devices.purge-failed');
     });
 
     // =================================================================
@@ -938,6 +963,9 @@ Route::middleware(['auth', 'auth.session', 'user.active', 'throttle:api'])->grou
             ->name('api.telegram.personal.show');
         Route::post('/telegram/binding-token', [TelegramController::class, 'issueBindingToken'])
             ->name('api.telegram.binding-token');
+        Route::post('/telegram/personal/test', [TelegramController::class, 'testPersonal'])
+            ->middleware('throttle:10,1')
+            ->name('api.telegram.personal.test');
         Route::delete('/telegram/personal', [TelegramController::class, 'unlinkSelf'])
             ->name('api.telegram.personal.destroy');
     });
@@ -967,7 +995,7 @@ Route::middleware(['auth', 'auth.session', 'user.active', 'throttle:api'])->grou
 
         Route::get('/telegram/webhook', [TelegramController::class, 'webhookStatus'])
             ->name('api.telegram.webhook.status');
-        Route::post('/telegram/webhook', [TelegramController::class, 'registerWebhook'])
+        Route::post('/telegram/webhook/register', [TelegramController::class, 'registerWebhook'])
             ->name('api.telegram.webhook.register');
         Route::post('/telegram/webhook/rotate', [TelegramController::class, 'rotateWebhookSecret'])
             ->name('api.telegram.webhook.rotate');
@@ -1087,7 +1115,107 @@ Route::middleware(['auth', 'auth.session', 'user.active', 'throttle:api'])->grou
     // A07: MCP token management - requires mcp.tokens.manage permission (session auth)
     Route::middleware(['auth', 'auth.session', 'user.active', 'can:mcp.tokens.manage'])->group(function (): void {
         Route::apiResource('mcp-tokens', McpTokenController::class)
+            ->except(['update'])
             ->names('api.mcp.tokens');
+    });
+
+    // Samuel Empresarial integration (Fases 1–5: read-only LIVE lookups, bulk alignment, affiliations, payments, planillas, incapacities)
+    Route::prefix('samuel')->group(function (): void {
+        Route::middleware(['auth', 'auth.session', 'user.active', 'throttle:api', 'can:samuel.view'])->group(function (): void {
+            Route::get('/overview', [SamuelController::class, 'overview'])
+                ->name('api.samuel.overview');
+            Route::get('/catalogs', [SamuelController::class, 'catalogs'])
+                ->name('api.samuel.catalogs');
+            Route::get('/catalogs/cities/{departmentCode}', [SamuelController::class, 'cities'])
+                ->where('departmentCode', '[A-Za-z0-9_-]{1,20}')
+                ->name('api.samuel.catalogs.cities');
+            Route::post('/lookup', [SamuelController::class, 'lookup'])
+                ->name('api.samuel.lookup');
+            Route::get('/clients', [SamuelController::class, 'clientQueue'])
+                ->name('api.samuel.clients');
+            Route::get('/clients/{client}/profile', [SamuelController::class, 'showClientProfile'])
+                ->name('api.samuel.clients.profile.show');
+            Route::get('/clients/{client}/documents', [SamuelController::class, 'clientDocuments'])
+                ->name('api.samuel.clients.documents.index');
+            Route::post('/clients/{client}/calculate', [SamuelController::class, 'calculateAffiliation'])
+                ->name('api.samuel.clients.calculate');
+            Route::post('/clients/{client}/arl/certificate', [SamuelController::class, 'arlCertificate'])
+                ->name('api.samuel.clients.arl.certificate');
+            Route::post('/payments/pending', [SamuelController::class, 'pendingPayments'])
+                ->name('api.samuel.payments.pending');
+            Route::post('/payments/liquidate', [SamuelController::class, 'liquidatePayment'])
+                ->name('api.samuel.payments.liquidate');
+            Route::get('/payments/confirmations', [SamuelController::class, 'pendingConfirmations'])
+                ->name('api.samuel.payments.confirmations');
+            Route::post('/planillas/eligible', [SamuelController::class, 'eligiblePlanillaAffiliates'])
+                ->name('api.samuel.planillas.eligible');
+            Route::get('/planillas', [SamuelController::class, 'listPlanillas'])
+                ->name('api.samuel.planillas.index');
+            Route::get('/planillas/items', [SamuelController::class, 'planillaItems'])
+                ->name('api.samuel.planillas.items');
+            Route::get('/operations/delinquent', [SamuelController::class, 'delinquentAffiliates'])
+                ->name('api.samuel.operations.delinquent');
+            Route::get('/operations/cie10', [SamuelController::class, 'searchCie10'])
+                ->name('api.samuel.operations.cie10');
+            Route::get('/operations/incapacities', [SamuelController::class, 'listIncapacities'])
+                ->name('api.samuel.operations.incapacities.index');
+            Route::get('/mappings', [SamuelController::class, 'mappings'])
+                ->name('api.samuel.mappings.index');
+            Route::get('/logs', [SamuelController::class, 'logs'])
+                ->name('api.samuel.logs');
+        });
+
+        Route::middleware(['auth', 'auth.session', 'user.active', 'throttle:api', 'can:samuel.operate'])->group(function (): void {
+            Route::post('/align', [SamuelController::class, 'align'])
+                ->name('api.samuel.align');
+            Route::put('/clients/{client}/profile', [SamuelController::class, 'updateClientProfile'])
+                ->name('api.samuel.clients.profile.update');
+            Route::post('/clients/import', [SamuelController::class, 'importClient'])
+                ->name('api.samuel.clients.import');
+            Route::post('/clients/{client}/pre-affiliate', [SamuelController::class, 'submitPreAffiliation'])
+                ->name('api.samuel.clients.pre-affiliate');
+            Route::post('/clients/{client}/affiliate', [SamuelController::class, 'submitAffiliation'])
+                ->name('api.samuel.clients.affiliate');
+            Route::post('/clients/{client}/documents', [SamuelController::class, 'uploadDocuments'])
+                ->name('api.samuel.clients.documents.upload');
+            Route::post('/clients/{client}/arl/enroll', [SamuelController::class, 'enrollArl'])
+                ->name('api.samuel.clients.arl.enroll');
+            Route::post('/clients/{client}/deactivate', [SamuelController::class, 'deactivateAffiliate'])
+                ->name('api.samuel.clients.deactivate');
+            Route::post('/payments/receipt', [SamuelController::class, 'generateReceipt'])
+                ->name('api.samuel.payments.receipt');
+            Route::post('/payments/confirm', [SamuelController::class, 'confirmReceipt'])
+                ->name('api.samuel.payments.confirm');
+            Route::post('/payments/void', [SamuelController::class, 'voidReceipt'])
+                ->name('api.samuel.payments.void');
+            Route::post('/planillas/generate', [SamuelController::class, 'generatePlanilla'])
+                ->name('api.samuel.planillas.generate');
+            Route::post('/planillas/validate', [SamuelController::class, 'validatePlanillaOperator'])
+                ->name('api.samuel.planillas.validate');
+            Route::post('/planillas/report', [SamuelController::class, 'reportPlanilla'])
+                ->name('api.samuel.planillas.report');
+            Route::post('/planillas/transfer', [SamuelController::class, 'recordPlanillaTransfer'])
+                ->name('api.samuel.planillas.transfer');
+            Route::post('/operations/incapacities', [SamuelController::class, 'submitIncapacity'])
+                ->name('api.samuel.operations.incapacities.submit');
+            Route::post('/operations/incapacities/status', [SamuelController::class, 'updateIncapacityStatus'])
+                ->name('api.samuel.operations.incapacities.status');
+        });
+
+        Route::middleware(['auth', 'auth.session', 'user.active', 'throttle:api', 'can:samuel.manage'])->group(function (): void {
+            Route::put('/settings', [SamuelController::class, 'updateSettings'])
+                ->name('api.samuel.settings.update');
+            Route::post('/connection/test', [SamuelController::class, 'testConnection'])
+                ->name('api.samuel.connection.test');
+            Route::post('/catalogs/sync', [SamuelController::class, 'syncCatalogs'])
+                ->name('api.samuel.catalogs.sync');
+            Route::put('/mappings', [SamuelController::class, 'upsertMapping'])
+                ->name('api.samuel.mappings.upsert');
+            Route::delete('/mappings/{mapping}', [SamuelController::class, 'deleteMapping'])
+                ->name('api.samuel.mappings.destroy');
+            Route::delete('/planillas', [SamuelController::class, 'deletePlanilla'])
+                ->name('api.samuel.planillas.destroy');
+        });
     });
 });
 
@@ -1103,7 +1231,7 @@ Route::middleware(['auth', 'auth.session', 'user.active', 'throttle:api'])->grou
 | anything in the body is read: without a configured secret, or without a
 | matching `X-Telegram-Bot-Api-Secret-Token`, the request is refused.
 */
-Route::middleware('throttle:10,10')->group(function (): void {
+Route::middleware('throttle:120,1')->group(function (): void {
     Route::post('/telegram/webhook', [TelegramController::class, 'webhook'])
         ->name('api.telegram.webhook');
 });

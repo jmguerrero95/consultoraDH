@@ -98,15 +98,14 @@ final class GenerateDocumentTask implements AiTaskHandler
         $this->turnContext->set($task->ai_conversation_id, 'task-'.$task->id);
 
         try {
-            $produced = $this->artifacts->execute(
-                [
-                    'format' => $format,
-                    'filename' => $filename,
-                    'content' => $content,
-                    'title' => $title,
-                ],
-                $user,
-            );
+            $validatedArgs = $this->artifacts->validate([
+                'format' => $format,
+                'filename' => $filename,
+                'content' => $content,
+                'title' => $title,
+            ]);
+
+            $produced = $this->artifacts->execute($validatedArgs, $user);
         } finally {
             $this->turnContext->reset();
         }

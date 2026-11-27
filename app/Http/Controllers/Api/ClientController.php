@@ -642,6 +642,23 @@ final class ClientController extends Controller
                 startedOn: $startedOn,
                 notes: $notes,
             );
+        } catch (AffiliationAlreadyExists $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'code' => 'affiliation_already_exists',
+                'existing_affiliation_id' => $e->existingAffiliationId,
+                'existing_entity_id' => $e->existingEntityId,
+                'options' => $e->options(),
+            ], 409);
+        } catch (QueryException $e) {
+            if (! UniqueViolation::isFor($e, SchemaConstraint::AFFILIATION_OPEN_PER_TYPE)) {
+                throw $e;
+            }
+
+            return response()->json([
+                'message' => 'El cliente ya tiene una afiliación abierta de ese tipo.',
+                'code' => 'affiliation_already_exists',
+            ], 409);
         } catch (\DomainException $e) {
             return response()->json([
                 'message' => $e->getMessage(),

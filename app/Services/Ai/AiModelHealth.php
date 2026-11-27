@@ -41,19 +41,67 @@ class AiModelHealth
     private const RECORD_TTL = 86400;
 
     /**
-     * How long a model keeps the credit for having used a tool.
+     * Fallback TTL for observed tool capability when configuration omits it.
      *
-     * Long enough to order a session's tool turns, short enough that yesterday's
-     * evidence does not outrank a model that is answering tools today.
+     * Six hours keeps tool-bearing operations honestly verified across a work
+     * shift without letting stale multi-day evidence mask a broken model.
      */
-    private const TOOLS_DEMONSTRATED_TTL = 3600;
+    private const DEFAULT_TOOLS_DEMONSTRATED_TTL = 21600;
+
+    /** Smoothing factor for exponential moving average latency (0 < α <= 1). */
+    private const LATENCY_EWMA_ALPHA = 0.35;
+
+    /** Short in-process memoization to avoid hundreds of repeated Redis GETs in one status turn. */
+    private const MEMORY_TTL_SECONDS = 2.0;
+
+    /** @var array<string, array{value: mixed, expires: float}> */
+    private array $memory = [];
+
+    private function readCache(string $key, mixed $default = null): mixed
+    {
+        if (! app()->runningUnitTests()) {
+            $entry = $this->memory[$key] ?? null;
+            if ($entry !== null && $entry['expires'] > microtime(true)) {
+                return $entry['value'];
+            }
+        }
+
+        $value = Cache::get($key, $default);
+
+        if (! app()->runningUnitTests()) {
+            $this->memory[$key] = [
+                'value' => $value,
+                'expires' => microtime(true) + self::MEMORY_TTL_SECONDS,
+            ];
+        }
+
+        return $value;
+    }
+
+    private function writeCache(string $key, mixed $value, int $ttl): void
+    {
+        Cache::put($key, $value, $ttl);
+
+        if (! app()->runningUnitTests()) {
+            $this->memory[$key] = [
+                'value' => $value,
+                'expires' => microtime(true) + self::MEMORY_TTL_SECONDS,
+            ];
+        }
+    }
+
+    private function forgetCache(string $key): void
+    {
+        Cache::forget($key);
+        unset($this->memory[$key]);
+    }
 
     /**
-     * @return array{fails: int, last_kind: ?string, last_scope: ?string, last_at: ?int, cooldown_until: int, last_ok_at: ?int, last_latency_ms: ?int, last_status: ?int}
+     * @return array{fails: int, last_kind: ?string, last_scope: ?string, last_at: ?int, cooldown_until: int, last_ok_at: ?int, last_latency_ms: ?int, ewma_latency_ms: ?int, last_status: ?int}
      */
     public function snapshot(ModelCandidate $candidate): array
     {
-        $stored = Cache::get($this->recordKey($candidate));
+        $stored = $this->readCache($this->recordKey($candidate));
 
         $empty = [
             'fails' => 0,
@@ -63,6 +111,7 @@ class AiModelHealth
             'cooldown_until' => 0,
             'last_ok_at' => null,
             'last_latency_ms' => null,
+            'ewma_latency_ms' => null,
             'last_status' => null,
         ];
 
@@ -71,22 +120,30 @@ class AiModelHealth
 
     public function recordSuccess(ModelCandidate $candidate, int $latencyMs): void
     {
-        Cache::put($this->recordKey($candidate), [
+        $previous = $this->snapshot($candidate);
+        $prevEwma = $previous['ewma_latency_ms'] ?? $previous['last_latency_ms'];
+        $ewma = $prevEwma === null
+            ? $latencyMs
+            : (int) round((self::LATENCY_EWMA_ALPHA * $latencyMs) + ((1 - self::LATENCY_EWMA_ALPHA) * (int) $prevEwma));
+
+        $this->writeCache($this->recordKey($candidate), [
             'fails' => 0,
             'last_kind' => null,
+            'last_scope' => null,
             'last_at' => now()->timestamp,
             'cooldown_until' => 0,
             'last_ok_at' => now()->timestamp,
             'last_latency_ms' => $latencyMs,
+            'ewma_latency_ms' => $ewma,
             'last_status' => 200,
         ], self::RECORD_TTL);
 
         // A model that answers proves its endpoint is neither disabled nor
         // rate limited, so both endpoint-level flags are cleared at once, and the
         // credential-failure streak is forgotten: a working key is a fresh start.
-        Cache::forget($this->disabledKey($candidate));
-        Cache::forget($this->rateLimitedKey($candidate));
-        Cache::forget($this->credentialFailsKey($candidate));
+        $this->forgetCache($this->disabledKey($candidate));
+        $this->forgetCache($this->rateLimitedKey($candidate));
+        $this->forgetCache($this->credentialFailsKey($candidate));
     }
 
     public function recordFailure(ModelCandidate $candidate, AiProviderException $error, int $latencyMs): int
@@ -97,7 +154,7 @@ class AiModelHealth
         $seconds = $this->cooldownFor($error, $fails);
         $until = now()->timestamp + $seconds;
 
-        Cache::put($this->recordKey($candidate), [
+        $this->writeCache($this->recordKey($candidate), [
             'fails' => $fails,
             'last_kind' => $error->kind,
             'last_scope' => $error->scope,
@@ -105,6 +162,7 @@ class AiModelHealth
             'cooldown_until' => $until,
             'last_ok_at' => $previous['last_ok_at'],
             'last_latency_ms' => $latencyMs,
+            'ewma_latency_ms' => $previous['ewma_latency_ms'],
             'last_status' => $error->status,
         ], self::RECORD_TTL);
 
@@ -181,12 +239,12 @@ class AiModelHealth
 
     public function endpointDisabled(ModelCandidate $candidate): bool
     {
-        return (int) Cache::get($this->disabledKey($candidate), 0) > now()->timestamp;
+        return (int) $this->readCache($this->disabledKey($candidate), 0) > now()->timestamp;
     }
 
     public function endpointRateLimited(ModelCandidate $candidate): bool
     {
-        return (int) Cache::get($this->rateLimitedKey($candidate), 0) > now()->timestamp;
+        return (int) $this->readCache($this->rateLimitedKey($candidate), 0) > now()->timestamp;
     }
 
     /**
@@ -198,12 +256,12 @@ class AiModelHealth
      */
     public function endpointRateLimitedRemaining(ModelCandidate $candidate): int
     {
-        return max(0, (int) Cache::get($this->rateLimitedKey($candidate), 0) - now()->timestamp);
+        return max(0, (int) $this->readCache($this->rateLimitedKey($candidate), 0) - now()->timestamp);
     }
 
     public function markEndpointDisabled(ModelCandidate $candidate, int $seconds): void
     {
-        Cache::put($this->disabledKey($candidate), now()->timestamp + max(1, $seconds), max(1, $seconds));
+        $this->writeCache($this->disabledKey($candidate), now()->timestamp + max(1, $seconds), max(1, $seconds));
     }
 
     /**
@@ -214,12 +272,32 @@ class AiModelHealth
      */
     public function reset(ModelCandidate $candidate): void
     {
-        Cache::forget($this->recordKey($candidate));
-        Cache::forget($this->disabledKey($candidate));
-        Cache::forget($this->rateLimitedKey($candidate));
-        Cache::forget($this->credentialFailsKey($candidate));
-        Cache::forget($this->toolsUnsupportedKey($candidate));
-        Cache::forget($this->toolsDemonstratedKey($candidate));
+        $this->forgetCache($this->recordKey($candidate));
+        $this->forgetCache($this->disabledKey($candidate));
+        $this->forgetCache($this->rateLimitedKey($candidate));
+        $this->forgetCache($this->credentialFailsKey($candidate));
+        $this->forgetCache($this->toolsUnsupportedKey($candidate));
+        $this->forgetCache($this->toolsDemonstratedKey($candidate));
+        $this->forgetCache($this->nearRateLimitKey($candidate));
+    }
+
+    /**
+     * Softly deprioritise a candidate whose 200 response headers warned that its
+     * per-minute request or token window is nearly exhausted.
+     *
+     * Unlike `markEndpointRateLimited`, this never blocks the candidate: if no
+     * other provider can answer, it is still attempted. When healthy peers exist,
+     * they take the next turn so this model recovers without hitting a 429.
+     */
+    public function markNearRateLimit(ModelCandidate $candidate, int $seconds): void
+    {
+        $ttl = max(5, min($seconds, 120));
+        $this->writeCache($this->nearRateLimitKey($candidate), now()->timestamp + $ttl, $ttl);
+    }
+
+    public function isNearRateLimit(ModelCandidate $candidate): bool
+    {
+        return (int) $this->readCache($this->nearRateLimitKey($candidate), 0) > now()->timestamp;
     }
 
     /**
@@ -232,7 +310,7 @@ class AiModelHealth
      */
     public function markToolsUnsupported(ModelCandidate $candidate): void
     {
-        Cache::put($this->toolsUnsupportedKey($candidate), now()->timestamp, self::RECORD_TTL);
+        $this->writeCache($this->toolsUnsupportedKey($candidate), now()->timestamp, self::RECORD_TTL);
     }
 
     /**
@@ -240,12 +318,12 @@ class AiModelHealth
      */
     public function toolsUnsupported(ModelCandidate $candidate): bool
     {
-        return Cache::get($this->toolsUnsupportedKey($candidate)) !== null;
+        return $this->readCache($this->toolsUnsupportedKey($candidate)) !== null;
     }
 
     public function markEndpointRateLimited(ModelCandidate $candidate, int $seconds): void
     {
-        Cache::put($this->rateLimitedKey($candidate), now()->timestamp + max(1, $seconds), max(1, $seconds));
+        $this->writeCache($this->rateLimitedKey($candidate), now()->timestamp + max(1, $seconds), max(1, $seconds));
     }
 
     /**
@@ -260,7 +338,8 @@ class AiModelHealth
      */
     public function markToolsDemonstrated(ModelCandidate $candidate): void
     {
-        Cache::put($this->toolsDemonstratedKey($candidate), now()->timestamp, self::TOOLS_DEMONSTRATED_TTL);
+        $ttl = max(300, (int) config('ai.health.tools_demonstrated_ttl_seconds', self::DEFAULT_TOOLS_DEMONSTRATED_TTL));
+        $this->writeCache($this->toolsDemonstratedKey($candidate), now()->timestamp, $ttl);
     }
 
     /**
@@ -268,7 +347,7 @@ class AiModelHealth
      */
     public function toolsDemonstrated(ModelCandidate $candidate): bool
     {
-        return Cache::get($this->toolsDemonstratedKey($candidate)) !== null;
+        return $this->readCache($this->toolsDemonstratedKey($candidate)) !== null;
     }
 
     /**
@@ -295,7 +374,10 @@ class AiModelHealth
                 $state = 'cooling';
             } elseif ($this->recentSuccess($candidate)) {
                 $state = 'ok';
-            } elseif (($snapshot['last_at'] ?? null) !== null) {
+            } elseif ((int) $snapshot['fails'] > 0) {
+                // Only models that actually recorded a failure are degraded.
+                // A healthy model whose `last_ok_at` aged past `success_ttl_seconds`
+                // with zero failures returns to `unchecked`, never `degraded`.
                 $state = 'degraded';
             }
 
@@ -303,7 +385,10 @@ class AiModelHealth
                 'model' => $candidate->model,
                 'provider' => $candidate->providerHost(),
                 'priority' => $candidate->priority,
+                'data_policy' => $candidate->dataPolicy,
                 'tools' => $candidate->supportsTools() && ! $this->toolsUnsupported($candidate),
+                'tools_demonstrated' => $this->toolsDemonstrated($candidate),
+                'near_rate_limit' => $this->isNearRateLimit($candidate),
                 'state' => $state,
                 'cooldown_seconds' => $cooldown,
                 'fails' => (int) $snapshot['fails'],
@@ -311,6 +396,7 @@ class AiModelHealth
                 'last_scope' => $snapshot['last_scope'],
                 'last_ok_seconds_ago' => $snapshot['last_ok_at'] === null ? null : max(0, now()->timestamp - (int) $snapshot['last_ok_at']),
                 'last_latency_ms' => $snapshot['last_latency_ms'] === null ? null : (int) $snapshot['last_latency_ms'],
+                'ewma_latency_ms' => $snapshot['ewma_latency_ms'] === null ? null : (int) $snapshot['ewma_latency_ms'],
             ];
         }
 
@@ -420,5 +506,10 @@ class AiModelHealth
     private function toolsDemonstratedKey(ModelCandidate $candidate): string
     {
         return 'ai.model.tools_ok.'.substr(sha1($candidate->key()), 0, 24);
+    }
+
+    private function nearRateLimitKey(ModelCandidate $candidate): string
+    {
+        return 'ai.model.near_limit.'.substr(sha1($candidate->key()), 0, 24);
     }
 }

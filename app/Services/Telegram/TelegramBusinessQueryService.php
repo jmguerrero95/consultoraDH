@@ -8,12 +8,14 @@ use App\Domain\Documents\DocumentRequestStatus;
 use App\Domain\Operations\TaskStatus;
 use App\Domain\Planillas\ContributionSheetStatus;
 use App\Domain\Receivables\ReceivablesService;
+use App\Domain\Support\SupportConversationStatus;
 use App\Models\Client;
 use App\Models\ClientDocument;
 use App\Models\ClientDocumentRequest;
 use App\Models\Company;
 use App\Models\ContributionSheet;
 use App\Models\OperationalTask;
+use App\Models\SupportConversation;
 use App\Models\User;
 use App\Support\Validation\SafeSearch;
 use Illuminate\Database\Eloquent\Builder;
@@ -110,7 +112,22 @@ final class TelegramBusinessQueryService
             $lines[] = $line;
         }
 
-        return new TelegramQueryResult(implode("\n", $lines));
+        $keyboard = [];
+
+        foreach ($tasks->take(3) as $task) {
+            if ((int) $task->assigned_to === (int) $user->id || $user->can('tasks.manage')) {
+                $keyboard[] = [
+                    ['text' => "✅ Completar #{$task->id}", 'callback_data' => 'task_done:'.(int) $task->id],
+                    ['text' => "⏰ Posponer #{$task->id} (+15m)", 'callback_data' => 'task_snooze:'.(int) $task->id.':15'],
+                ];
+            }
+        }
+
+        return new TelegramQueryResult(
+            implode("\n", $lines),
+            [],
+            $keyboard !== [] ? ['inline_keyboard' => $keyboard] : null,
+        );
     }
 
     public function reminders(User $user, TelegramInterpretation $command): TelegramQueryResult
@@ -144,7 +161,22 @@ final class TelegramBusinessQueryService
             $lines[] = "#{$task->id} · {$task->title}\n   Programado: {$when}";
         }
 
-        return new TelegramQueryResult(implode("\n", $lines));
+        $keyboard = [];
+
+        foreach ($tasks->take(3) as $task) {
+            if ((int) $task->assigned_to === (int) $user->id || $user->can('tasks.manage')) {
+                $keyboard[] = [
+                    ['text' => "✅ Completar #{$task->id}", 'callback_data' => 'task_done:'.(int) $task->id],
+                    ['text' => "⏰ Posponer #{$task->id} (+15m)", 'callback_data' => 'task_snooze:'.(int) $task->id.':15'],
+                ];
+            }
+        }
+
+        return new TelegramQueryResult(
+            implode("\n", $lines),
+            [],
+            $keyboard !== [] ? ['inline_keyboard' => $keyboard] : null,
+        );
     }
 
     public function clients(User $user, TelegramInterpretation $command): TelegramQueryResult
@@ -426,13 +458,13 @@ final class TelegramBusinessQueryService
                     return new TelegramQueryResult('⛔ Resolver el cliente requiere permiso para consultar clientes.');
                 }
 
-                $client = $this->singleClient($term);
+                $resolved = $this->resolveSingleClient($term);
 
-                if ($client === null) {
-                    return new TelegramQueryResult('🔎 No encontré un cliente que coincida con «'.$term.'».');
+                if ($resolved['error'] !== null) {
+                    return new TelegramQueryResult($resolved['error']);
                 }
 
-                return $this->pendingDocumentRequests($client);
+                return $this->pendingDocumentRequests($resolved['client']);
             }
 
             return $this->documentsForClient($user, $term);
@@ -464,23 +496,25 @@ final class TelegramBusinessQueryService
         $term = trim($command->query);
 
         if ($document !== null && $term !== '') {
-            $client = $this->singleClient($term);
+            $resolved = $this->resolveSingleClient($term);
 
-            if ($client === null) {
-                return new TelegramQueryResult('🔎 No encontré un cliente que coincida con «'.$term.'».');
+            if ($resolved['error'] !== null) {
+                return new TelegramQueryResult($resolved['error']);
             }
 
-            if ((int) $document->client_id !== (int) $client->id) {
+            if ((int) $document->client_id !== (int) $resolved['client']->id) {
                 return new TelegramQueryResult('⛔ El documento indicado no pertenece al cliente solicitado.');
             }
         }
 
         if ($document === null && $term !== '') {
-            $client = $this->singleClient($term);
+            $resolved = $this->resolveSingleClient($term);
 
-            if ($client === null) {
-                return new TelegramQueryResult('🔎 No encontré un cliente que coincida con «'.$term.'».');
+            if ($resolved['error'] !== null) {
+                return new TelegramQueryResult($resolved['error']);
             }
+
+            $client = $resolved['client'];
 
             $query = ClientDocument::query()
                 ->with(['client', 'documentType'])
@@ -510,6 +544,154 @@ final class TelegramBusinessQueryService
         );
     }
 
+    public function support(User $user, TelegramInterpretation $command): TelegramQueryResult
+    {
+        if ($user->cannot('support.view')) {
+            return new TelegramQueryResult('⛔ Su cuenta no tiene permiso para consultar conversaciones de soporte.');
+        }
+
+        $openStatuses = [
+            SupportConversationStatus::Open->value,
+            SupportConversationStatus::WaitingStaff->value,
+            SupportConversationStatus::WaitingClient->value,
+        ];
+
+        $query = SupportConversation::query()
+            ->with(['queue', 'assignee'])
+            ->whereIn('status', $openStatuses);
+
+        $global = $command->globalScope && $user->can('support.view_all');
+
+        if (! $global) {
+            $query->where(function (Builder $scope) use ($user): void {
+                $scope->where('assigned_to_user_id', $user->id)
+                    ->orWhereHas('queue.members', fn (Builder $m) => $m->where('user_id', $user->id));
+            });
+        }
+
+        $total = (clone $query)->count();
+        $conversations = (clone $query)
+            ->orderByDesc('last_message_at')
+            ->orderByDesc('id')
+            ->limit(self::RESULT_LIMIT)
+            ->get();
+
+        if ($total === 0) {
+            return new TelegramQueryResult('💬 No hay conversaciones de soporte abiertas en su alcance.');
+        }
+
+        $lines = ["💬 Conversaciones de soporte abiertas ({$total}):", ''];
+        $keyboard = [];
+        $appUrl = rtrim((string) config('app.url'), '/');
+
+        foreach ($conversations as $conv) {
+            $queueName = $conv->queue?->name ?? 'Sin cola';
+            $status = $conv->status->label();
+            $priority = $conv->priority->label();
+            $subject = mb_substr((string) ($conv->subject ?: "Conversación #{$conv->id}"), 0, 70);
+            $lines[] = "#{$conv->id} · {$subject}\n   {$queueName} · {$status} · Prioridad: {$priority}";
+
+            if (str_starts_with($appUrl, 'https://') && count($keyboard) < 3) {
+                $keyboard[] = [['text' => "🔗 Abrir #{$conv->id}", 'url' => $appUrl.'/soporte/'.(int) $conv->id]];
+            }
+        }
+
+        if ($total > $conversations->count()) {
+            $lines[] = '';
+            $lines[] = 'Mostrando '.$conversations->count().' de '.$total.'.';
+        }
+
+        return new TelegramQueryResult(
+            implode("\n", $lines),
+            [],
+            $keyboard !== [] ? ['inline_keyboard' => $keyboard] : null,
+        );
+    }
+
+    public function dailySummary(User $user): TelegramQueryResult
+    {
+        $today = now()->toDateString();
+        $sections = [];
+
+        if ($user->can('tasks.view')) {
+            $baseTasks = OperationalTask::query()
+                ->where('assigned_to', $user->id)
+                ->whereIn('status', [TaskStatus::Pending->value, TaskStatus::InProgress->value]);
+
+            $overdueTasks = (clone $baseTasks)->whereNotNull('due_on')->whereDate('due_on', '<', $today)->count();
+            $todayTasks = (clone $baseTasks)->whereDate('due_on', $today)->count();
+            $totalTasks = (clone $baseTasks)->count();
+            $reminders = (clone $baseTasks)
+                ->whereNotNull('reminder_at')
+                ->whereNull('reminder_dismissed_at')
+                ->count();
+
+            $sections[] = "📋 Tareas: {$totalTasks} abiertas ({$overdueTasks} vencidas, {$todayTasks} para hoy) · {$reminders} recordatorios";
+        }
+
+        if ($user->can('support.view')) {
+            $openSupport = SupportConversation::query()
+                ->whereIn('status', [
+                    SupportConversationStatus::Open->value,
+                    SupportConversationStatus::WaitingStaff->value,
+                ])
+                ->where(function (Builder $scope) use ($user): void {
+                    if ($user->can('support.view_all')) {
+                        return;
+                    }
+                    $scope->where('assigned_to_user_id', $user->id)
+                        ->orWhereHas('queue.members', fn (Builder $m) => $m->where('user_id', $user->id));
+                })
+                ->count();
+
+            $sections[] = "💬 Soporte esperando atención: {$openSupport}";
+        }
+
+        if ($user->can('documents.view')) {
+            $overdueDocs = ClientDocumentRequest::query()
+                ->whereNotNull('due_on')
+                ->whereDate('due_on', '<', $today)
+                ->whereNotIn('status', [
+                    DocumentRequestStatus::Approved->value,
+                    DocumentRequestStatus::Cancelled->value,
+                ])
+                ->count();
+
+            $sections[] = "📄 Solicitudes de documentos vencidas: {$overdueDocs}";
+        }
+
+        if ($user->can('receivables.view')) {
+            $page = $this->receivables->list(['overdue' => true], 1, 1);
+            $summary = $page['summary'];
+            $overdueMoney = '$'.number_format((int) $summary['overdue_balance_cop'], 0, ',', '.');
+            $debtors = (int) $summary['clients_with_debt'];
+            $sections[] = "💳 Cartera vencida: {$overdueMoney} ({$debtors} clientes con deuda)";
+        }
+
+        if ($user->can('planillas.view')) {
+            $month = now()->format('Y-m').'-01';
+            $unpaidSheets = ContributionSheet::query()
+                ->whereHas('period', fn (Builder $q) => $q->whereDate('period_month', $month))
+                ->whereIn('status', [
+                    ContributionSheetStatus::Draft->value,
+                    ContributionSheetStatus::Ready->value,
+                    ContributionSheetStatus::Submitted->value,
+                ])
+                ->count();
+
+            $sections[] = "📅 Planillas sin pagar este mes: {$unpaidSheets}";
+        }
+
+        if ($sections === []) {
+            return new TelegramQueryResult('📊 Su cuenta no tiene módulos operativos visibles para el resumen.');
+        }
+
+        $header = '📊 Resumen operativo del '.now()->format('d/m/Y')." · {$user->name}";
+        $footer = "\nUse /tareas, /soporte, /cartera, /planillas o /documentos para ver el detalle.";
+
+        return new TelegramQueryResult($header."\n\n".implode("\n", $sections).$footer);
+    }
+
     /**
      * Resolve the one client a sentence names, or null when it is absent/ambiguous.
      */
@@ -518,6 +700,42 @@ final class TelegramBusinessQueryService
         $clients = $this->matchingClients($term, 2);
 
         return $clients->count() === 1 ? $clients->first() : null;
+    }
+
+    /**
+     * Distinguish "no client matched" from "multiple clients matched" so the
+     * bot never claims a client does not exist when the name is simply ambiguous.
+     *
+     * @return array{client: Client|null, error: string|null}
+     */
+    private function resolveSingleClient(string $term): array
+    {
+        $clients = $this->matchingClients($term, 5);
+
+        if ($clients->isEmpty()) {
+            return [
+                'client' => null,
+                'error' => '🔎 No encontré un cliente que coincida con «'.$term.'».',
+            ];
+        }
+
+        if ($clients->count() > 1) {
+            $lines = ['🔎 Varios clientes coinciden; indique nombre completo o número de documento:', ''];
+
+            foreach ($clients as $client) {
+                $lines[] = "#{$client->id} · {$client->fullName()} · {$client->documentLabel()}";
+            }
+
+            return [
+                'client' => null,
+                'error' => implode("\n", $lines),
+            ];
+        }
+
+        return [
+            'client' => $clients->first(),
+            'error' => null,
+        ];
     }
 
     /**
@@ -577,11 +795,13 @@ final class TelegramBusinessQueryService
             return new TelegramQueryResult('⛔ Resolver el cliente requiere permiso para consultar clientes.');
         }
 
-        $client = $this->singleClient($term);
+        $resolved = $this->resolveSingleClient($term);
 
-        if ($client === null) {
-            return new TelegramQueryResult('🔎 No encontré un cliente que coincida con «'.$term.'».');
+        if ($resolved['error'] !== null) {
+            return new TelegramQueryResult($resolved['error']);
         }
+
+        $client = $resolved['client'];
 
         $documents = ClientDocument::query()
             ->with('documentType')
@@ -597,11 +817,17 @@ final class TelegramBusinessQueryService
         }
 
         $lines = ["📄 Documentos de {$client->fullName()} ({$documents->count()}):", ''];
+        $keyboard = [];
 
         foreach ($documents as $document) {
             $type = $document->documentType?->name ?? 'Documento';
             $lines[] = "#{$document->id} · {$document->title}";
             $lines[] = "   {$type} · {$document->review_status->label()}";
+
+            if (count($keyboard) < 5) {
+                $label = mb_substr($document->title, 0, 28);
+                $keyboard[] = [['text' => "📎 Enviar #{$document->id} · {$label}", 'callback_data' => 'doc_send:'.(int) $document->id]];
+            }
         }
 
         $context = [
@@ -613,7 +839,11 @@ final class TelegramBusinessQueryService
             $context['last_document_id'] = (int) $documents->first()->id;
         }
 
-        return new TelegramQueryResult(implode("\n", $lines), $context);
+        return new TelegramQueryResult(
+            implode("\n", $lines),
+            $context,
+            $keyboard !== [] ? ['inline_keyboard' => $keyboard] : null,
+        );
     }
 
     private function pendingDocumentRequests(?Client $client = null): TelegramQueryResult

@@ -10,6 +10,7 @@ use App\Models\User;
 use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use PhpOffice\PhpWord\Element\Table;
 use PhpOffice\PhpWord\IOFactory;
 use Smalot\PdfParser\Parser;
 
@@ -127,23 +128,43 @@ final class DocumentReadTool extends AbstractAiTool
         ];
     }
 
+    private const MAX_CONTENT_CHARS = 20_000;
+
     private function extractText(Filesystem $disk, string $path, string $mimeType): string
     {
         $tempPath = $disk->path($path);
+        $downloadedTemp = null;
+
         if (! file_exists($tempPath)) {
-            // For remote disks, download to temp
-            $tempPath = sys_get_temp_dir().'/'.basename($path);
-            file_put_contents($tempPath, $disk->get($path));
+            // For remote disks, download to an isolated temp file and remove it in finally.
+            $downloadedTemp = tempnam(sys_get_temp_dir(), 'cdh-docread-');
+
+            if ($downloadedTemp === false) {
+                return '';
+            }
+
+            file_put_contents($downloadedTemp, $disk->get($path));
+            $tempPath = $downloadedTemp;
         }
 
-        return match (true) {
-            $mimeType === 'text/plain' || $mimeType === 'text/markdown' => file_get_contents($tempPath) ?: '',
-            $mimeType === 'application/pdf' => $this->extractPdfText($tempPath),
-            $mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' => $this->extractDocxText($tempPath),
-            $mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' => $this->extractXlsxText($tempPath),
-            $mimeType === 'text/csv' => file_get_contents($tempPath) ?: '',
-            default => '',
-        };
+        try {
+            $raw = match (true) {
+                $mimeType === 'text/plain' || $mimeType === 'text/markdown' => file_get_contents($tempPath) ?: '',
+                $mimeType === 'application/pdf' => $this->extractPdfText($tempPath),
+                $mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' => $this->extractDocxText($tempPath),
+                $mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' => $this->extractXlsxText($tempPath),
+                $mimeType === 'text/csv' => file_get_contents($tempPath) ?: '',
+                default => '',
+            };
+
+            return mb_strlen($raw) > self::MAX_CONTENT_CHARS
+                ? mb_substr($raw, 0, self::MAX_CONTENT_CHARS).'… [truncado]'
+                : $raw;
+        } finally {
+            if ($downloadedTemp !== null) {
+                @unlink($downloadedTemp);
+            }
+        }
     }
 
     private function extractPdfText(string $path): string
@@ -164,11 +185,7 @@ final class DocumentReadTool extends AbstractAiTool
             $phpWord = IOFactory::load($path);
             $text = '';
             foreach ($phpWord->getSections() as $section) {
-                foreach ($section->getElements() as $element) {
-                    if (method_exists($element, 'getText')) {
-                        $text .= $element->getText()."\n";
-                    }
-                }
+                $text .= $this->extractPhpWordElements($section->getElements());
             }
 
             return $text;
@@ -177,22 +194,69 @@ final class DocumentReadTool extends AbstractAiTool
         }
     }
 
+    /**
+     * @param  iterable<object>  $elements
+     */
+    private function extractPhpWordElements(iterable $elements): string
+    {
+        $out = '';
+
+        foreach ($elements as $element) {
+            if ($element instanceof Table) {
+                foreach ($element->getRows() as $row) {
+                    $cells = [];
+                    foreach ($row->getCells() as $cell) {
+                        $cellText = trim(preg_replace('/\s+/', ' ', $this->extractPhpWordElements($cell->getElements())) ?? '');
+                        if ($cellText !== '') {
+                            $cells[] = $cellText;
+                        }
+                    }
+                    if ($cells !== []) {
+                        $out .= implode(' | ', $cells)."\n";
+                    }
+                }
+            } elseif (method_exists($element, 'getElements')) {
+                $nested = trim($this->extractPhpWordElements($element->getElements()));
+                if ($nested !== '') {
+                    $out .= $nested."\n";
+                }
+            } elseif (method_exists($element, 'getText')) {
+                $val = $element->getText();
+                if (is_string($val) && $val !== '') {
+                    $out .= $val."\n";
+                }
+            }
+        }
+
+        return $out;
+    }
+
     private function extractXlsxText(string $path): string
     {
         try {
             $spreadsheet = \PhpOffice\PhpSpreadsheet\IOFactory::load($path);
             $text = '';
             foreach ($spreadsheet->getAllSheets() as $sheet) {
-                foreach ($sheet->getRowIterator() as $row) {
+                $maxRow = min($sheet->getHighestRow(), 1000);
+                foreach ($sheet->getRowIterator(1, $maxRow) as $row) {
                     $cellIterator = $row->getCellIterator();
-                    $cellIterator->setIterateOnlyExistingCells(false);
+                    $cellIterator->setIterateOnlyExistingCells(true);
                     $rowText = [];
                     foreach ($cellIterator as $cell) {
-                        $rowText[] = $cell->getValue();
+                        $val = $cell->getValue();
+                        if ($val !== null && $val !== '') {
+                            $rowText[] = (string) $val;
+                        }
                     }
-                    $text .= implode("\t", $rowText)."\n";
+                    if ($rowText !== []) {
+                        $text .= implode("\t", $rowText)."\n";
+                    }
+                    if (mb_strlen($text) >= self::MAX_CONTENT_CHARS) {
+                        break 2;
+                    }
                 }
             }
+            $spreadsheet->disconnectWorksheets();
 
             return $text;
         } catch (\Throwable) {

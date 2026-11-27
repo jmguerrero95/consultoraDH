@@ -55,7 +55,16 @@ async function confirmLogout(): Promise<void> {
     busy.value = true;
 
     try {
-        await auth.logout();
+        // Detach this browser's Push endpoint from the current account before
+        // invalidating the session so a shared PC never receives another user's alerts.
+        await push.detachOnLogout();
+
+        try {
+            await auth.logout();
+        } catch {
+            // `auth.logout()` clears local session state in its `finally` block;
+            // even on network/419 failure the user must leave the admin screen.
+        }
 
         toasts.clear();
         toasts.success('Sesión cerrada', 'Ha cerrado la sesión de forma segura.');

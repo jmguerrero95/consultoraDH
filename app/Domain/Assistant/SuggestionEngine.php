@@ -486,7 +486,7 @@ final class SuggestionEngine
     private function userMayAct(User $user, array $candidate): bool
     {
         $required = match ($candidate['category']) {
-            'import_blocked', 'import_inconsistency' => 'imports.manage',
+            'import_blocked', 'import_inconsistency' => 'imports.review',
             'overdue_concentration' => 'receivables.view',
             default => 'ai.use',
         };

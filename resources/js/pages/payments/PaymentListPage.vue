@@ -182,6 +182,7 @@ function openRegister(): void {
         idempotencyKey: newIdempotencyKey(),
     };
     registerOpen.value = true;
+    void searchClients();
 }
 
 /*
@@ -216,19 +217,54 @@ watch(
  * picker offering the wrong client is worse than a picker offering none: the operator
  * would record a payment against somebody they did not mean.
  */
+let clientSearchSeq = 0;
+let clientSearchTimer: ReturnType<typeof setTimeout> | null = null;
+
 async function searchClients(): Promise<void> {
+    const seq = ++clientSearchSeq;
+
     try {
         const payload = await businessApi.clients.list({ search: form.value.clientSearch, per_page: 25 });
+
+        if (seq !== clientSearchSeq) {
+            return;
+        }
 
         clientOptions.value = payload.clients.map((client) => ({ id: client.id, label: client.full_name }));
         clientSearchError.value = null;
     } catch {
+        if (seq !== clientSearchSeq) {
+            return;
+        }
+
         clientOptions.value = [];
         clientSearchError.value = 'No fue posible buscar clientes. Escriba el nombre completo e intente otra vez.';
     }
 }
 
-watch(() => form.value.clientSearch, () => void searchClients());
+watch(
+    () => form.value.clientSearch,
+    (next, prev) => {
+        if (next === prev) {
+            return;
+        }
+
+        // Clear stale options immediately when the search query changes so an
+        // operator cannot select a client from the previous list while the
+        // debounced request is still pending.
+        clientOptions.value = [];
+        form.value.clientId = null;
+
+        if (clientSearchTimer !== null) {
+            clearTimeout(clientSearchTimer);
+        }
+
+        clientSearchTimer = setTimeout(() => {
+            clientSearchTimer = null;
+            void searchClients();
+        }, 250);
+    },
+);
 
 const duplicates = ref<PossibleDuplicate[]>([]);
 
@@ -1063,7 +1099,11 @@ const rangeLabel = computed(() => {
                         quedarían {{ pesos(applyPlan.would_remain_unallocated_cop) }} sin aplicar.
                     </p>
 
-                    <AppButton :busy="applyBusy" @click="applyOldestFirst">
+                    <AppButton
+                        :busy="applyBusy"
+                        :disabled="applyPlan.allocations.length === 0"
+                        @click="applyOldestFirst"
+                    >
                         Aplicar este plan
                     </AppButton>
                 </div>

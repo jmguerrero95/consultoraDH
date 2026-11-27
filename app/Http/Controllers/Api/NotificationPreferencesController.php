@@ -47,6 +47,15 @@ final class NotificationPreferencesController extends Controller
         $validated = $request->validate([
             'in_app' => 'sometimes|boolean',
             'push' => 'sometimes|boolean',
+            'push_tasks' => 'sometimes|boolean',
+            'push_support' => 'sometimes|boolean',
+            'push_documents' => 'sometimes|boolean',
+            'push_reports_ai' => 'sometimes|boolean',
+            'push_system' => 'sometimes|boolean',
+            'push_privacy_mode' => 'sometimes|boolean',
+            'push_quiet_hours_enabled' => 'sometimes|boolean',
+            'push_quiet_start' => ['sometimes', 'string', 'regex:/^([01]\d|2[0-3]):[0-5]\d$/'],
+            'push_quiet_end' => ['sometimes', 'string', 'regex:/^([01]\d|2[0-3]):[0-5]\d$/'],
             'telegram_task_reminders' => 'sometimes|boolean',
             'telegram_report_ready' => 'sometimes|boolean',
         ]);
@@ -90,7 +99,7 @@ final class NotificationPreferencesController extends Controller
                 ],
                 'push' => [
                     'label' => 'Notificaciones Push',
-                    'description' => 'Un recordatorio llega al navegador de los dispositivos activados.',
+                    'description' => 'Activa o pausa todas las notificaciones emergentes en sus dispositivos.',
                     'default' => true,
                 ],
                 'telegram_task_reminders' => [
@@ -102,6 +111,33 @@ final class NotificationPreferencesController extends Controller
                     'label' => 'Reportes disponibles por Telegram',
                     'description' => 'Cuando un reporte programado suyo termina, se avisa a su chat personal de Telegram.',
                     'default' => false,
+                ],
+            ],
+            'push_categories' => [
+                'push_tasks' => [
+                    'label' => 'Tareas y recordatorios',
+                    'description' => 'Recordatorios programados, nuevas tareas asignadas y reasignaciones.',
+                    'default' => true,
+                ],
+                'push_support' => [
+                    'label' => 'Soporte y SLA',
+                    'description' => 'Nuevos mensajes de clientes, conversaciones asignadas y alertas de tiempos SLA.',
+                    'default' => true,
+                ],
+                'push_documents' => [
+                    'label' => 'Documentos y solicitudes de clientes',
+                    'description' => 'Documentos cargados desde el portal y solicitudes de actualización de perfil.',
+                    'default' => true,
+                ],
+                'push_reports_ai' => [
+                    'label' => 'Reportes y Asistente IA',
+                    'description' => 'Reportes programados listos, investigaciones profundas y documentos generados.',
+                    'default' => true,
+                ],
+                'push_system' => [
+                    'label' => 'Automatizaciones e importaciones',
+                    'description' => 'Alertas de automatizaciones bloqueadas/parciales y análisis de importaciones.',
+                    'default' => true,
                 ],
             ],
             'telegram_linked' => $user->telegramEndpoints()->where('enabled', true)->exists(),

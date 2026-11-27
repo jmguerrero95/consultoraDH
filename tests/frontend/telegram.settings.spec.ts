@@ -150,4 +150,42 @@ describe('notificaciones por Telegram', () => {
 
         expect(spy.mock.calls.some((call) => String(call[0]).includes('/1/test'))).toBe(true);
     });
+
+    it('renders the Bot y Webhook, Entregas and Conciliaciones admin tabs', async () => {
+        stubFetch((url) => {
+            if (url.includes('/telegram/status')) {
+                return jsonResponse({
+                    bot: { configured: true, source: 'database', username: 'consultora_bot', webhook_secret_source: 'database' },
+                    webhook: { expected_url: 'https://jose.tail4dfd70.ts.net/api/telegram/webhook', last_check: null },
+                    counts: { admin: 1, personal: 2, enabled: 3, pending_reconciliations: 1 },
+                    events: {},
+                    last_error: null,
+                });
+            }
+
+            if (url.includes('/telegram/deliveries')) {
+                return jsonResponse({ data: [], pagination: { page: 1, per_page: 25, total: 0, last_page: 1 } });
+            }
+
+            if (url.includes('/telegram/reconciliations')) {
+                return jsonResponse({ data: [], pagination: { page: 1, per_page: 25, total: 0, last_page: 1 } });
+            }
+
+            return jsonResponse([endpoint()]);
+        });
+
+        const wrapper = await mountPage();
+
+        expect(wrapper.text()).toContain('@consultora_bot');
+        expect(wrapper.text()).toContain('Bot y Webhook');
+        expect(wrapper.text()).toContain('Entregas recientes');
+        expect(wrapper.text()).toContain('Conciliaciones');
+
+        const botTab = wrapper.findAll('button').find((b) => b.text().includes('Bot y Webhook'));
+        await botTab?.trigger('click');
+        await flushPromises();
+
+        expect(wrapper.text()).toContain('Credenciales del Bot');
+        expect(wrapper.text()).toContain('Registrar webhook y menú /');
+    });
 });

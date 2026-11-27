@@ -91,6 +91,19 @@ final class TelegramApiClient
         ]);
     }
 
+    /**
+     * Register the bot's `/` command menu in Telegram so users see every
+     * available command with Spanish descriptions right inside the chat bar.
+     *
+     * @param  list<array{command: string, description: string}>  $commands
+     */
+    public function setMyCommands(array $commands): void
+    {
+        $this->call('setMyCommands', [
+            'commands' => $commands,
+        ]);
+    }
+
     public function deleteWebhook(): void
     {
         $this->call('deleteWebhook', [

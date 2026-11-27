@@ -68,6 +68,10 @@ final class SendTaskCompletionPush
             return;
         }
 
+        if (! $recipient->allowsPushCategory('reports_ai')) {
+            return;
+        }
+
         // Written before the send on purpose. A crash between the two loses a
         // notification, which is the cheaper mistake; the alternative is waking
         // somebody up twice about the same finished job.
@@ -78,13 +82,26 @@ final class SendTaskCompletionPush
         }
 
         try {
+            $title = match ($task->kind) {
+                AiTask::KIND_DOCUMENT_INGEST => 'Archivo analizado por el Asistente',
+                AiTask::KIND_DOCUMENT_GENERATE => 'Documento generado listo',
+                AiTask::KIND_RESEARCH => 'Investigación del Asistente lista',
+                default => 'Tu trabajo del Asistente terminó',
+            };
+
             $this->push->sendNotification(
                 $recipient,
-                'Tu trabajo terminó',
+                $title,
                 $this->bodyFor($task),
                 [
                     'type' => 'ai_task_completed',
-                    'task_id' => $task->id,
+                    'category' => 'reports_ai',
+                    'ai_task_id' => $task->id,
+                    'tag' => 'ai-task-'.$task->id,
+                    'require_interaction' => false,
+                    'urgency' => 'normal',
+                    'private_title' => 'Asistente IA · Trabajo finalizado',
+                    'private_body' => 'Ya puedes consultar el resultado en el Asistente.',
                     // Relative, and authorised on arrival: the receiving API
                     // re-checks that this person owns the task, so a payload
                     // cannot be edited to open somebody else's work.

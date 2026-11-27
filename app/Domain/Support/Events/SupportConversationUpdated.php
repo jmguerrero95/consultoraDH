@@ -43,6 +43,11 @@ class SupportConversationUpdated implements AuditableEvent, ShouldBroadcast, Sub
         ];
     }
 
+    public function broadcastAs(): string
+    {
+        return 'conversation.updated';
+    }
+
     public function broadcastWith(): array
     {
         return [

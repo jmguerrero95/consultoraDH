@@ -8,6 +8,7 @@ use App\Domain\Audit\AuditAction;
 use App\Domain\Audit\AuditRecorder;
 use App\Domain\Documents\DocumentFileStore;
 use App\Domain\Documents\DocumentRequestStatus;
+use App\Jobs\SendWebPushNotification;
 use App\Models\ClientDocument;
 use App\Models\ClientDocumentRequest;
 use App\Models\User;
@@ -134,6 +135,28 @@ final class RespondToDocumentRequest
                     null,
                     $authoritative,
                 );
+
+                if ($authoritative->requested_by) {
+                    $requestedBy = (int) $authoritative->requested_by;
+                    $title = (string) $authoritative->title;
+                    $requestId = (int) $authoritative->id;
+
+                    DB::afterCommit(function () use ($requestedBy, $title, $requestId): void {
+                        SendWebPushNotification::dispatch(
+                            $requestedBy,
+                            'Documento recibido para revisión',
+                            "Se cargó «{$title}» desde el portal.\nPendiente de aprobación.",
+                            [
+                                'type' => 'document_uploaded',
+                                'category' => 'documents',
+                                'tag' => 'doc-request-'.$requestId,
+                                'url' => '/documentos',
+                                'private_title' => 'Documento cargado · Consultora DH',
+                                'private_body' => 'Un cliente cargó un documento pendiente de revisión.',
+                            ],
+                        );
+                    });
+                }
 
                 return $document;
             });

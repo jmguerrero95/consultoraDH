@@ -27,6 +27,10 @@ class McpToken extends Model
         'revoked_at',
     ];
 
+    protected $hidden = [
+        'token_hash',
+    ];
+
     protected $casts = [
         'expires_at' => 'datetime',
         'last_used_at' => 'datetime',
@@ -72,7 +76,7 @@ class McpToken extends Model
             return false;
         }
 
-        if (! $this->user->isActive()) {
+        if (! $this->user?->isActive()) {
             return false;
         }
 

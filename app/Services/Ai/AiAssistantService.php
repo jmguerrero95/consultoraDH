@@ -11,6 +11,7 @@ use App\Domain\Ai\AiToolDefinition;
 use App\Domain\Ai\AiToolRejected;
 use App\Domain\Assistant\Research\ResearchQuality;
 use App\Domain\Documents\DocumentRetriever;
+use App\Events\AiTurnProgress;
 use App\Models\AiActionProposal;
 use App\Models\AiArtifact;
 use App\Models\AiConversation;
@@ -153,6 +154,37 @@ final class AiAssistantService
             // Nor this turn's conversation scope.
             $this->turnContext->reset();
         }
+    }
+
+    private function emitProgress(User $user, AiConversation $conversation, string $stage, string $label, int $step): void
+    {
+        if (in_array(config('broadcasting.default'), [null, '', 'null', 'log'], true)) {
+            return;
+        }
+
+        try {
+            broadcast(new AiTurnProgress((int) $user->id, (int) $conversation->id, $stage, $label, $step));
+        } catch (\Throwable) {
+            // Live progress is purely visual enhancement; never disrupt the turn.
+        }
+    }
+
+    private function progressLabelForTool(string $tool): string
+    {
+        return match ($tool) {
+            'search_clients', 'client_summary', 'client_detail' => 'Consultando directorio de clientes…',
+            'search_companies', 'company_summary' => 'Consultando empresas registradas…',
+            'receivables_summary', 'get_receivables_summary', 'client_account' => 'Consultando cartera y saldos…',
+            'payment_summary' => 'Revisando pagos registrados…',
+            'period_summary', 'planilla_summary' => 'Consultando periodos y planillas…',
+            'list_tasks', 'list_novelties' => 'Revisando tareas y novedades…',
+            'create_operational_task', 'create_task' => 'Preparando propuesta de tarea…',
+            'create_report', 'report_preview' => 'Generando información del reporte…',
+            'create_artifact', 'create_document', 'generate_document' => 'Generando archivo descargable…',
+            'read_document', 'analyze_table' => 'Analizando documento adjunto…',
+            'web_search', 'web_fetch' => 'Consultando fuentes web…',
+            default => 'Consultando datos de la plataforma…',
+        };
     }
 
     /**
@@ -422,6 +454,8 @@ final class AiAssistantService
         // A first call that cannot be served leaves the turn with no result. Its
         // provider rows say what was tried; the turn summary says what the request
         // finally produced, so PROVIDER_RESPONSE and TURN_RESULT never look alike.
+        $this->emitProgress($user, $conversation, 'understanding', 'Analizando tu consulta…', 1);
+
         try {
             $result = $this->resolver->complete($messages, $toolDefinitions, null, $routing['task'], $budget->deadline, $requiresClientData, $budget, $turn, 1);
         } catch (AiProviderException $e) {
@@ -1207,51 +1241,34 @@ final class AiAssistantService
         // completed message of the thread and then keep the last six in PHP, so
         // a long conversation paid for its entire history on every new turn.
         // Six is the number the loop below is allowed to keep anyway.
-        $allMessages = AiMessageModel::query()
+        $maxMessages = self::MAX_HISTORY_PAIRS * 2;
+        $recent = AiMessageModel::query()
             ->where('ai_conversation_id', $conversation->id)
             ->where('status', AiMessageModel::STATUS_COMPLETED)
+            ->whereIn('role', [AiMessage::ROLE_USER, AiMessage::ROLE_ASSISTANT])
             ->orderByDesc('id')
-            ->limit(self::MAX_HISTORY_PAIRS)
+            ->limit($maxMessages)
             ->get()
             ->reverse()
             ->values();
 
-        // Build pairs (user then assistant), respecting the limit
-        $pairs = [];
-        $userMsgs = [];
-        $assistantMsgs = [];
+        // Preserve true chronological order so proposal-only user turns (which
+        // have no assistant row) never shift subsequent replies onto the wrong
+        // user question. Drop any orphaned leading assistant message so history
+        // starts cleanly on a user turn.
+        $history = [];
 
-        foreach ($allMessages as $msg) {
-            if ($msg->role === AiMessage::ROLE_USER) {
-                $userMsgs[] = $msg->content;
-            } elseif ($msg->role === AiMessage::ROLE_ASSISTANT) {
-                $assistantMsgs[] = $msg->content;
+        foreach ($recent as $msg) {
+            if ($msg->role === AiMessage::ROLE_ASSISTANT && $history === []) {
+                continue;
             }
+
+            $history[] = $msg->role === AiMessage::ROLE_USER
+                ? AiMessage::user($msg->content)
+                : AiMessage::assistant($msg->content);
         }
 
-        // Create pairs: user + assistant, up to the limit
-        $maxPairs = self::MAX_HISTORY_PAIRS;
-        $pairCount = 0;
-
-        // Walk from the most recent backwards
-        $i = count($userMsgs) - 1;
-        $j = count($assistantMsgs) - 1;
-
-        while ($pairCount < $maxPairs && ($i >= 0 || $j >= 0)) {
-            // Add assistant message if available
-            if ($j >= 0) {
-                $pairs[] = AiMessage::assistant($assistantMsgs[$j--]);
-                $pairCount++;
-            }
-            // Add user message if available (one pair)
-            if ($i >= 0 && $pairCount < $maxPairs) {
-                $pairs[] = AiMessage::user($userMsgs[$i--]);
-                $pairCount++;
-            }
-        }
-
-        // Reverse so oldest pair comes first
-        return array_reverse($pairs);
+        return $history;
     }
 
     /**
@@ -1409,6 +1426,13 @@ final class AiAssistantService
                 ),
                 'content_length' => mb_strlen($content),
             ]);
+
+            if ($toolCalls !== []) {
+                $firstTool = is_object($toolCalls[0])
+                    ? (string) ($toolCalls[0]->name ?? '')
+                    : (is_array($toolCalls[0]) ? (string) ($toolCalls[0]['name'] ?? '') : '');
+                $this->emitProgress($user, $conversation, 'tool', $this->progressLabelForTool($firstTool), $round + 2);
+            }
 
             // A model that printed its tool call as text instead of returning it
             // as a structured call is recognised here, never shown raw. A textual
@@ -1802,6 +1826,7 @@ final class AiAssistantService
                 }, $toolCalls);
 
                 $messages[] = AiMessage::assistant($content, $toolCallsForWire);
+                $roundDirectives = [];
 
                 foreach ($toolCalls as $call) {
                     $toolName = $call->name;
@@ -1912,7 +1937,7 @@ final class AiAssistantService
                             $messages[] = AiMessage::toolResult($toolName, ['error' => $assigneeViolation['error']], $toolCallId);
 
                             if ($assigneeViolation['directive'] !== null) {
-                                $messages[] = AiMessage::user($assigneeViolation['directive']);
+                                $roundDirectives[] = $assigneeViolation['directive'];
                             }
 
                             continue;
@@ -2055,6 +2080,13 @@ final class AiAssistantService
                             $lastArtifactFailure = $e->getMessage();
                         }
                     }
+                }
+
+                // Append any post-tool-round directives AFTER every tool result
+                // so the assistant tool_calls block is followed exclusively by
+                // contiguous `role: tool` messages (required by OpenAI/Groq).
+                foreach ($roundDirectives as $directive) {
+                    $messages[] = AiMessage::user($directive);
                 }
 
                 // The one repair was used and the artifact was rejected again.

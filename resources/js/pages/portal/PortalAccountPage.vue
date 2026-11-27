@@ -2,8 +2,9 @@
 import { onMounted, ref } from 'vue';
 
 import AppAlert from '@/components/ui/AppAlert.vue';
+import AppEmptyState from '@/components/ui/AppEmptyState.vue';
 import AppLoading from '@/components/ui/AppLoading.vue';
-import { fecha, pesos } from '@/composables/useFormatters';
+import { fecha, pesos, pesosConSimbolo } from '@/composables/useFormatters';
 import { a05 } from '@/services/a05';
 import { ApiError } from '@/services/http';
 
@@ -34,46 +35,72 @@ onMounted(async () => {
 
 <template>
     <div>
-        <h1 class="h4 mb-3">Mi cuenta</h1>
+        <header class="cdh-page-header">
+            <div>
+                <h1 class="cdh-page-header__title">Mi cuenta</h1>
+                <p class="cdh-page-header__subtitle">
+                    Estado actualizado de sus obligaciones y pagos registrados.
+                </p>
+            </div>
+        </header>
 
         <AppAlert v-if="errorMessage" variant="danger" :message="errorMessage" class="mb-3" />
-        <AppLoading v-if="cargando" />
+        <AppLoading v-if="cargando" label="Cargando estado de cuenta…" />
 
-        <template v-else-if="cuenta">
-            <div class="row g-3 mb-3">
-                <div class="col-12 col-md-4">
-                    <div class="card h-100">
-                        <div class="card-body">
-                            <h2 class="h6 text-body-secondary">Saldo pendiente</h2>
-                            <p class="fs-5 mb-0">{{ pesos(cuenta.summary.outstanding_balance_cop) }}</p>
-                        </div>
-                    </div>
-                </div>
-                <div class="col-12 col-md-4">
-                    <div class="card h-100">
-                        <div class="card-body">
-                            <h2 class="h6 text-body-secondary">Saldo vencido</h2>
-                            <p class="fs-5 mb-0">{{ pesos(cuenta.summary.overdue_balance_cop) }}</p>
-                        </div>
-                    </div>
-                </div>
-                <div class="col-12 col-md-4">
-                    <div class="card h-100">
-                        <div class="card-body">
-                            <h2 class="h6 text-body-secondary">Crédito no aplicado</h2>
-                            <p class="fs-5 mb-0">{{ pesos(cuenta.summary.unallocated_credit_cop) }}</p>
-                        </div>
-                    </div>
-                </div>
+        <div v-else-if="cuenta" class="cdh-stack-4">
+            <div class="cdh-grid-stats">
+                <article class="cdh-stat">
+                    <p class="cdh-stat__label">
+                        <i class="bi bi-cash-stack" aria-hidden="true" />
+                        <span>Saldo pendiente</span>
+                    </p>
+                    <p class="cdh-stat__value">{{ pesosConSimbolo(cuenta.summary.outstanding_balance_cop) }}</p>
+                </article>
+
+                <article
+                    class="cdh-stat"
+                    :class="{ 'cdh-stat--danger': (cuenta.summary.overdue_balance_cop ?? 0) > 0 }"
+                >
+                    <p class="cdh-stat__label">
+                        <i class="bi bi-exclamation-triangle" aria-hidden="true" />
+                        <span>Saldo vencido</span>
+                    </p>
+                    <p
+                        class="cdh-stat__value"
+                        :class="{ 'cdh-danger': (cuenta.summary.overdue_balance_cop ?? 0) > 0 }"
+                    >
+                        {{ pesosConSimbolo(cuenta.summary.overdue_balance_cop) }}
+                    </p>
+                </article>
+
+                <article
+                    class="cdh-stat"
+                    :class="{ 'cdh-stat--success': (cuenta.summary.unallocated_credit_cop ?? 0) > 0 }"
+                >
+                    <p class="cdh-stat__label">
+                        <i class="bi bi-wallet2" aria-hidden="true" />
+                        <span>Saldo a favor</span>
+                    </p>
+                    <p class="cdh-stat__value">{{ pesosConSimbolo(cuenta.summary.unallocated_credit_cop) }}</p>
+                </article>
             </div>
 
-            <div class="card">
-                <div class="card-header">
-                    <h2 class="h6 mb-0">Detalle por periodo</h2>
+            <section class="cdh-card">
+                <div class="cdh-card__header">
+                    <h2 class="cdh-card__title">Detalle por periodo</h2>
                 </div>
-                <div class="table-responsive">
-                    <table class="table table-sm align-middle mb-0">
-                        <caption class="visually-hidden">Obligaciones por periodo</caption>
+
+                <div v-if="(cuenta.obligations ?? []).length === 0" class="cdh-card__body">
+                    <AppEmptyState
+                        title="Sin obligaciones registradas"
+                        description="Cuando existan periodos facturados aparecerán aquí con su detalle."
+                        icon="bi-receipt"
+                    />
+                </div>
+
+                <div v-else class="cdh-table-wrap border-0">
+                    <table class="cdh-table">
+                        <caption class="cdh-visually-hidden">Obligaciones por periodo</caption>
                         <thead>
                             <tr>
                                 <th scope="col">Periodo</th>
@@ -86,17 +113,23 @@ onMounted(async () => {
                         </thead>
                         <tbody>
                             <tr v-for="fila in cuenta.obligations ?? []" :key="fila.id">
-                                <td>{{ fila.period_label ?? fila.period_key ?? '—' }}</td>
-                                <td>{{ fila.company_name ?? '—' }}</td>
-                                <td class="text-end">{{ pesos(fila.effective_amount_cop) }}</td>
-                                <td class="text-end">{{ pesos(fila.paid_amount_cop) }}</td>
-                                <td class="text-end">{{ pesos(fila.balance_cop) }}</td>
-                                <td>{{ fecha(fila.due_on) }}</td>
+                                <td data-label="Periodo" class="fw-semibold">{{ fila.period_label ?? fila.period_key ?? '—' }}</td>
+                                <td data-label="Empresa">{{ fila.company_name ?? '—' }}</td>
+                                <td data-label="Valor" class="text-end cdh-table__numeric">${{ pesos(fila.effective_amount_cop) }}</td>
+                                <td data-label="Pagado" class="text-end cdh-table__numeric">${{ pesos(fila.paid_amount_cop) }}</td>
+                                <td
+                                    data-label="Saldo"
+                                    class="text-end cdh-table__numeric fw-semibold"
+                                    :class="{ 'cdh-danger': fila.balance_cop > 0 }"
+                                >
+                                    ${{ pesos(fila.balance_cop) }}
+                                </td>
+                                <td data-label="Vence" class="cdh-table__numeric">{{ fecha(fila.due_on) }}</td>
                             </tr>
                         </tbody>
                     </table>
                 </div>
-            </div>
-        </template>
+            </section>
+        </div>
     </div>
 </template>

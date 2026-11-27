@@ -15,6 +15,7 @@ use App\Domain\Operations\TaskPriority;
 use App\Domain\Operations\TaskStatus;
 use App\Domain\Operations\TaskSubject;
 use App\Http\Controllers\Controller;
+use App\Jobs\SendWebPushNotification;
 use App\Models\OperationalTask;
 use App\Models\User;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -64,7 +65,7 @@ final class TaskController extends Controller
             $query->where('client_id', $request->integer('client_id'));
         }
 
-        $tasks = $query->paginate(min($request->integer('per_page', 20), 100));
+        $tasks = $query->paginate(max(1, min($request->integer('per_page', 20), 100)));
 
         return response()->json([
             'data' => $tasks->map(fn (OperationalTask $t): array => $this->present($t))->all(),
@@ -117,6 +118,24 @@ final class TaskController extends Controller
             'title' => $task->title,
             'assigned_to' => $task->assigned_to,
         ], null, $task);
+
+        if ((int) $task->assigned_to !== (int) $request->user()->id) {
+            $dueHint = $task->due_on ? 'Vence el '.$task->due_on->format('d/m/Y') : 'Sin fecha límite';
+            SendWebPushNotification::dispatch(
+                (int) $task->assigned_to,
+                'Nueva tarea asignada',
+                "{$task->title}\n{$dueHint}",
+                [
+                    'type' => 'task_assigned',
+                    'category' => 'tasks',
+                    'task_id' => (int) $task->id,
+                    'tag' => 'task-'.(int) $task->id,
+                    'url' => '/operacion/tareas/'.(int) $task->id,
+                    'private_title' => 'Nueva tarea asignada · Consultora DH',
+                    'private_body' => 'Se te ha asignado una nueva tarea operativa.',
+                ],
+            );
+        }
 
         return response()->json($this->present($task), 201);
     }

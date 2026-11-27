@@ -187,10 +187,11 @@ final class McpController extends Controller
 
         $tools = [];
         foreach ($definitions as $def) {
+            $wire = $def->toWire();
             $tools[] = [
                 'name' => $def->name,
                 'description' => $def->description,
-                'inputSchema' => $def->parameters,
+                'inputSchema' => $wire['function']['parameters'] ?? $def->parameters,
             ];
         }
 
@@ -212,6 +213,10 @@ final class McpController extends Controller
 
         if (! is_string($name) || ! $this->registry->has($name)) {
             throw new \InvalidArgumentException('Tool not found.');
+        }
+
+        if (! is_array($arguments)) {
+            throw new \InvalidArgumentException('Tool arguments must be an object.');
         }
 
         $tool = $this->registry->get($name);
@@ -260,11 +265,9 @@ final class McpController extends Controller
             ];
         }
 
-        // Read tools execute immediately
-        $validated = $tool->validate($arguments);
-
+        // Read tools execute immediately (executeRead validates once through the registry).
         try {
-            $result = $this->registry->executeRead($name, $validated, $user);
+            $result = $this->registry->executeRead($name, $arguments, $user);
 
             $text = is_string($result) ? $result : json_encode($result, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
 

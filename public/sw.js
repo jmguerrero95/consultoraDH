@@ -4,16 +4,15 @@
 //
 //   1. No authenticated API response is ever cached. `/api/` requests go
 //      straight to the network and are never written to a cache.
-//   2. Nothing is precached by guessing a filename. The build hashes asset
-//      names, so a literal pattern like `/build/assets/app-*.js` matches
-//      nothing: `cache.addAll()` has no glob support and rejects the whole
-//      install when a single entry fails, which left the worker uninstalled.
-//      Hashed assets are content-addressed and immutable, so they are cached
-//      the first time they are actually requested instead.
-//   3. Only the application shell is precached, and only when it is there.
+//   2. Nothing is precached by guessing a filename. Hashed assets under `/build/`
+//      are content-addressed and immutable, so they are cached on first use and
+//      bounded so old builds never accumulate indefinitely.
+//   3. Only the public application shell and manifest are precached, and only
+//      when reachable.
 
-const CACHE_NAME = 'consultora-dh-v4';
+const CACHE_NAME = 'consultora-dh-v5';
 const SHELL_URL = '/';
+const MAX_BUILD_CACHE_ENTRIES = 80;
 
 // Precache entries are literal paths that must exist at install time.
 const PRECACHE_URLS = ['/', '/manifest.json'];
@@ -34,21 +33,22 @@ self.addEventListener('install', (event) => {
       );
     })
   );
-  self.skipWaiting();
 });
 
-// Activate event - clean old caches
+// Activate event - clean old caches and claim clients cleanly.
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((cacheNames) => {
-      return Promise.all(
-        cacheNames
-          .filter((name) => name !== CACHE_NAME)
-          .map((name) => caches.delete(name))
-      );
-    })
+    caches
+      .keys()
+      .then((cacheNames) =>
+        Promise.all(
+          cacheNames
+            .filter((name) => name !== CACHE_NAME)
+            .map((name) => caches.delete(name))
+        )
+      )
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 // Fetch event.
@@ -78,28 +78,29 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Hashed build output is content-addressed and immutable: cache first is safe
-  // and fast. Icons and the manifest keep their names across edits, so they use
-  // network-first with the cached copy only as an offline fallback; treating them
-  // as immutable pinned an old icon set until the next cache version.
+  // and fast. Icons, branding and the manifest keep stable names across edits,
+  // so they use network-first with the cached copy as offline fallback.
   if (url.pathname.startsWith('/build/')) {
     event.respondWith(cacheFirst(request));
     return;
   }
 
-  if (url.pathname.startsWith('/icons/') || url.pathname === '/manifest.json') {
+  if (
+    url.pathname.startsWith('/icons/') ||
+    url.pathname.startsWith('/branding/') ||
+    url.pathname === '/manifest.json'
+  ) {
     event.respondWith(networkFirst(request));
     return;
   }
 
   // Navigations always prefer the network, and the offline fallback is the
-  // public shell rather than a copy of whichever authenticated page happened to
-  // be visited last. The shell is the same document for every route; the data
-  // it renders comes from the API, which is never cached.
+  // cached public shell (or a friendly corporate offline screen if the shell
+  // itself was evicted).
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          // Only the shell is stored, and only when it is really the shell.
           if (response.ok && url.pathname === SHELL_URL) {
             const copy = response.clone();
             void caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
@@ -110,37 +111,56 @@ self.addEventListener('fetch', (event) => {
         .catch(async () => {
           const cached = await caches.match(SHELL_URL);
 
-          // The shell may itself not be cached — an install that happened offline, or a
-          // storage eviction. Returning `undefined` here produced the same
-          // `Failed to convert value to 'Response'` on a navigation.
-          return cached ?? offlineResponse();
+          return cached ?? offlineHtmlResponse();
         })
     );
     return;
   }
 
   // Everything else: network, with the cache as an offline safety net.
-  //
-  // `caches.match()` resolves to `undefined` when nothing matched, and `respondWith()` must
-  // be given a `Response`. Resolving to `undefined` is the `Failed to convert value to
-  // 'Response'` error in the console — it rejected the promise the worker had already handed
-  // to the browser, so the request failed with no body and no status rather than with the
-  // offline answer the fallback was written to give.
-  //
-  // The `undefined` case is exactly "this resource was never cached", which for a
-  // non-navigation request means there is nothing offline to show: a 503 saying so is the
-  // honest answer, and it is the same answer the `/api/` branch above already gives.
   event.respondWith(
     fetch(request).catch(async () => (await caches.match(request)) ?? offlineResponse())
   );
 });
 
-/** A `Response`, never `undefined` — see the fallback above. */
+/** A `Response`, never `undefined` — used for API and non-navigation subresources. */
 function offlineResponse() {
   return new Response('Offline', {
     status: 503,
     statusText: 'Service Unavailable',
     headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+  });
+}
+
+/** Friendly corporate offline fallback when even the cached shell is unavailable. */
+function offlineHtmlResponse() {
+  const html = `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sin conexión — Consultora DH</title>
+  <style>
+    body{margin:0;min-height:100vh;display:grid;place-items:center;padding:1.5rem;font-family:system-ui,-apple-system,sans-serif;background:#f3f6fa;color:#1c2833}
+    .card{max-width:24rem;width:100%;background:#fff;border:1px solid #d8e1eb;border-radius:16px;padding:2rem 1.5rem;text-align:center;box-shadow:0 12px 30px rgba(12,39,66,.08)}
+    h1{margin:0 0 .5rem;font-size:1.25rem;color:#0c2742}
+    p{margin:0 0 1.25rem;font-size:.92rem;color:#5b6b7a;line-height:1.5}
+    button{background:#0273c7;color:#fff;border:0;border-radius:8px;padding:.65rem 1.25rem;font-size:.95rem;font-weight:600;cursor:pointer}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Sin conexión a internet</h1>
+    <p>Consultora DH no pudo conectarse con el servidor. Verifica tu conexión e inténtalo de nuevo.</p>
+    <button type="button" onclick="window.location.reload()">Reintentar</button>
+  </div>
+</body>
+</html>`;
+
+  return new Response(html, {
+    status: 503,
+    statusText: 'Service Unavailable',
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
   });
 }
 
@@ -150,22 +170,43 @@ async function cacheFirst(request) {
     return cached;
   }
 
-  const response = await fetch(request);
+  try {
+    const response = await fetch(request);
 
-  if (response.ok && response.type === 'basic') {
-    const copy = response.clone();
-    void caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+    if (response.ok && response.type === 'basic') {
+      const copy = response.clone();
+      void caches.open(CACHE_NAME).then(async (cache) => {
+        await cache.put(request, copy);
+        await pruneBuildCache(cache);
+      });
+    }
+
+    return response;
+  } catch {
+    return offlineResponse();
   }
+}
 
-  return response;
+async function pruneBuildCache(cache) {
+  try {
+    const keys = await cache.keys();
+    const buildKeys = keys.filter((req) => new URL(req.url).pathname.startsWith('/build/'));
+
+    if (buildKeys.length <= MAX_BUILD_CACHE_ENTRIES) {
+      return;
+    }
+
+    const overflow = buildKeys.slice(0, buildKeys.length - MAX_BUILD_CACHE_ENTRIES);
+    await Promise.all(overflow.map((req) => cache.delete(req)));
+  } catch {
+    // Best-effort pruning; never interfere with serving assets.
+  }
 }
 
 /**
  * Fresh when the network answers, cached when it does not.
  *
- * Used for names that are stable but editable (icons, the manifest): an online
- * visitor always gets the current file, and an offline one still gets the last
- * one that worked.
+ * Used for names that are stable but editable (icons, branding, manifest).
  */
 async function networkFirst(request) {
   try {
@@ -177,14 +218,14 @@ async function networkFirst(request) {
     }
 
     return response;
-  } catch (error) {
+  } catch {
     const cached = await caches.match(request);
 
     if (cached) {
       return cached;
     }
 
-    throw error;
+    return offlineResponse();
   }
 }
 
@@ -202,43 +243,124 @@ self.addEventListener('push', (event) => {
     return;
   }
 
-  const ackUrl = typeof data.ackUrl === 'string' ? data.ackUrl : null;
-  const dismissUrl = typeof data.dismissUrl === 'string' ? data.dismissUrl : null;
+  const ackUrl = typeof data.ackUrl === 'string' && data.ackUrl !== '' ? data.ackUrl : null;
+  const dismissUrl = typeof data.dismissUrl === 'string' && data.dismissUrl !== '' ? data.dismissUrl : null;
+  const snoozeUrl = typeof data.snoozeUrl === 'string' && data.snoozeUrl !== '' ? data.snoozeUrl : null;
+  const completeUrl = typeof data.completeUrl === 'string' && data.completeUrl !== '' ? data.completeUrl : null;
+  const markReadUrl = typeof data.markReadUrl === 'string' && data.markReadUrl !== '' ? data.markReadUrl : null;
+  const tag = typeof data.tag === 'string' && data.tag !== '' ? data.tag : undefined;
+  const vibrate = Array.isArray(data.vibrate) && data.vibrate.length > 0 ? data.vibrate : [180, 80, 180];
+  const actions = Array.isArray(data.actions) && data.actions.length > 0
+    ? data.actions
+    : dismissUrl !== null
+      ? [
+          { action: 'open', title: 'Ver' },
+          { action: 'dismiss', title: 'Descartar' },
+        ]
+      : [{ action: 'open', title: 'Ver' }];
 
   const options = {
     body: data.body || 'Hay algo nuevo en Consultora DH.',
-    icon: '/icons/icon-192x192.png',
+    icon: typeof data.icon === 'string' && data.icon.startsWith('/') ? data.icon : '/icons/icon-192x192.png',
     badge: '/icons/badge-72x72.png',
-    vibrate: [200, 100, 200],
+    vibrate,
+    tag,
+    renotify: tag !== undefined ? Boolean(data.renotify ?? true) : false,
+    timestamp: typeof data.timestamp === 'number' ? data.timestamp : Date.now(),
     // url and taskId are direct properties of the payload (see WebPushService).
-    // The URL is validated here as well as on click: `options.data` is written
-    // to the notification store, which outlives this worker, so a payload that
-    // is only checked when it arrives is a payload that has already been kept.
+    // The URL is validated here as well as on click.
     data: {
       url: safeDestination(data.url),
       taskId: data.taskId ?? null,
       dismissUrl,
+      snoozeUrl,
+      completeUrl,
+      markReadUrl,
     },
-    actions: [
-      { action: 'open', title: 'Ver' },
-      { action: 'dismiss', title: 'Descartar' },
-    ],
-    requireInteraction: true,
+    actions,
+    requireInteraction: typeof data.requireInteraction === 'boolean' ? data.requireInteraction : false,
   };
 
   event.waitUntil(
     (async () => {
       await self.registration.showNotification(data.title || 'Consultora DH', options);
 
-      // The device states that it displayed the reminder. This is what writes
-      // `reminder_received_at`; the push service accepting the message is not
-      // the same fact, so the worker reports it explicitly.
+      // The device states that it displayed the reminder. Only signed task
+      // reminders carry an ackUrl.
       if (ackUrl !== null) {
         await postOrQueue(ackUrl);
       }
     })()
   );
 });
+
+// Keep browser push subscriptions synced when the push service rotates endpoints
+// or keys in the background (Chrome, Firefox, Safari).
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        let applicationServerKey = event.oldSubscription?.options?.applicationServerKey ?? null;
+
+        if (!applicationServerKey) {
+          const keyRes = await fetch('/api/push/vapid-public-key', {
+            credentials: 'same-origin',
+            headers: { Accept: 'application/json' },
+          });
+
+          if (!keyRes.ok) {
+            return;
+          }
+
+          const payload = await keyRes.json();
+          if (typeof payload.public_key === 'string' && payload.public_key !== '') {
+            applicationServerKey = urlBase64ToUint8Array(payload.public_key);
+          }
+        }
+
+        if (!applicationServerKey) {
+          return;
+        }
+
+        const nextSub = await self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey,
+        });
+
+        const json = nextSub.toJSON();
+        if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
+          return;
+        }
+
+        await fetch('/api/push/subscriptions', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            endpoint: json.endpoint,
+            keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
+          }),
+        });
+      } catch {
+        // Best-effort silent refresh; active sessions will also reconcile on load.
+      }
+    })()
+  );
+});
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(base64);
+  const output = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) {
+    output[i] = raw.charCodeAt(i);
+  }
+  return output;
+}
 
 /**
  * Where a notification is allowed to send somebody.
@@ -267,23 +389,36 @@ function safeDestination(candidate) {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
-  // "Descartar": register attention without opening the task. The signed
-  // `dismissUrl` is POSTed back so `reminder_dismissed_at` is written and
-  // the second reminder is suppressed. Idempotent server-side (the
-  // controller only writes when the column is still null).
+  const payload = event.notification.data || {};
+
+  // Background interactive actions that do not require opening a tab.
   if (event.action === 'dismiss') {
-    event.waitUntil(postOrQueue(event.notification.data?.dismissUrl));
+    event.waitUntil(postOrQueue(payload.dismissUrl));
+    return;
+  }
+
+  if (event.action === 'snooze') {
+    event.waitUntil(postOrQueue(payload.snoozeUrl));
+    return;
+  }
+
+  if (event.action === 'complete') {
+    event.waitUntil(postOrQueue(payload.completeUrl));
+    return;
+  }
+
+  if (event.action === 'mark_read') {
+    event.waitUntil(postOrQueue(payload.markReadUrl));
     return;
   }
 
   const target = safeDestination(event.notification.data?.url);
-  const dismissUrl = event.notification.data?.dismissUrl;
+  const dismissUrl = payload.dismissUrl;
 
   event.waitUntil(
     (async () => {
       // Attention first: if the POST fails (offline) it is queued in the
-      // outbox and replayed by `sync`, so a failed attention is not a
-      // lost attention. The server is idempotent, so replay is safe.
+      // outbox and replayed by `sync`.
       await postOrQueue(dismissUrl);
 
       const clientList = await clients.matchAll({
@@ -291,7 +426,6 @@ self.addEventListener('notificationclick', (event) => {
         includeUncontrolled: true,
       });
 
-      // Identify same-origin clients and attempt navigation.
       let navigationHandled = false;
       let focusedClient = null;
 
@@ -309,7 +443,6 @@ self.addEventListener('notificationclick', (event) => {
             await client.navigate(target);
             navigationHandled = true;
             focusedClient = client;
-            // Terminar procesamiento después de una navegación exitosa.
             break;
           } catch {
             // navigate() failed — fall through to openWindow below.
@@ -317,7 +450,6 @@ self.addEventListener('notificationclick', (event) => {
         }
       }
 
-      // Enfocar ESE cliente si navegación exitosa.
       if (focusedClient && 'focus' in focusedClient) {
         try {
           await focusedClient.focus();
@@ -326,12 +458,10 @@ self.addEventListener('notificationclick', (event) => {
         }
       }
 
-      // Si ningún cliente permite navegar, llamar a openWindow una sola vez.
       if (!navigationHandled && clients.openWindow) {
         try {
           const newClient = await clients.openWindow(target);
           navigationHandled = true;
-          // Enfocar el cliente devuelto por openWindow.
           if (newClient && 'focus' in newClient) {
             await newClient.focus();
           }
@@ -346,19 +476,12 @@ self.addEventListener('notificationclick', (event) => {
 /**
  * POST a signed action URL, queueing it for background sync if the network is
  * not there right now.
- *
- * A 4xx is a refusal (expired signature, wrong employee) and is not retried:
- * asking again will produce the same refusal. Anything else — offline, a
- * timeout, a 5xx — is about the moment, so the entry is kept in the same
- * outbox the write-behind requests use and replayed when connectivity returns.
  */
 async function postOrQueue(url) {
   if (typeof url !== 'string' || url === '') {
     return;
   }
 
-  // Same origin only. The payload decides where a button posts, so an absolute
-  // URL pointing elsewhere is refused rather than trusted.
   try {
     if (new URL(url, self.location.origin).origin !== self.location.origin) {
       return;
@@ -392,12 +515,6 @@ async function postOrQueue(url) {
 }
 
 // Background Sync: replay writes that were made while offline.
-//
-// The outbox is the page's, not ours: it posts a request here when a write
-// fails for network reasons, and the browser decides *when* to call `sync` -
-// which is the only reliable signal that connectivity is back. Polling for
-// `navigator.onLine` is not one, because it reports that a connection exists
-// long before it reaches anything.
 self.addEventListener('sync', (event) => {
   if (event.tag === 'cdh-outbox') {
     event.waitUntil(replayOutbox());
@@ -413,15 +530,9 @@ async function replayOutbox() {
         method: entry.method || 'POST',
         headers: entry.headers || {},
         body: entry.body ?? null,
-        // Same-origin and credentialed, because these are writes made by a
-        // signed-in person and must be authorised exactly as they were the
-        // first time.
         credentials: 'include',
       });
 
-      // Anything that is not 2xx is a refusal the person needs to see - a 422
-      // or a 403 will not fix itself by being retried, and dropping it would
-      // lose it silently. Only a success clears the entry.
       if (response.ok) {
         await deleteOutboxEntry(entry.id);
       } else if (response.status >= 400 && response.status < 500) {
@@ -477,10 +588,6 @@ async function deleteOutboxEntry(id) {
   });
 }
 
-/**
- * Add one write to the outbox. Shared by the page's failed requests and by the
- * notification actions above, so both are replayed by the same `sync`.
- */
 async function enqueueOutbox(entry) {
   const db = await openOutbox();
 
@@ -506,11 +613,32 @@ async function notifyClient(message) {
   }
 }
 
-// The page hands over a write it could not make.
+// Page-to-worker messages: controlled update activation + offline outbox writes.
 self.addEventListener('message', (event) => {
   const message = event.data;
 
-  if (!message || message.type !== 'queue-request') {
+  if (!message) {
+    return;
+  }
+
+  if (message.type === 'SKIP_WAITING') {
+    void self.skipWaiting();
+    return;
+  }
+
+  if (message.type === 'CLOSE_NOTIFICATIONS_BY_TAG' && typeof message.tag === 'string' && message.tag !== '') {
+    event.waitUntil(
+      self.registration
+        .getNotifications({ tag: message.tag })
+        .then((list) => {
+          list.forEach((notification) => notification.close());
+        })
+        .catch(() => undefined)
+    );
+    return;
+  }
+
+  if (message.type !== 'queue-request') {
     return;
   }
 

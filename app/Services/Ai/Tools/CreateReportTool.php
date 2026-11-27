@@ -76,10 +76,23 @@ final class CreateReportTool extends AbstractAiTool
             throw new AiToolRejected("El argumento 'filters' debe ser un objeto.");
         }
 
+        $allowedTypes = array_values(array_map(
+            static fn (ReportType $t): string => $t->value,
+            array_filter(ReportType::cases(), static fn (ReportType $t): bool => $t !== ReportType::LibroOperativo),
+        ));
+        $reportType = $this->requireOneOf($arguments, 'report_type', $allowedTypes);
+        $format = $this->requireOneOf($arguments, 'format', array_map(fn (ReportFormat $f): string => $f->value, ReportFormat::cases()));
+
+        try {
+            $validatedFilters = ReportFilter::validate(ReportType::parse($reportType), $filters);
+        } catch (\Throwable $e) {
+            throw new AiToolRejected('Los filtros del reporte no son válidos: '.$e->getMessage());
+        }
+
         return [
-            'report_type' => $this->requireString($arguments, 'report_type', 64),
-            'format' => $this->requireOneOf($arguments, 'format', array_map(fn (ReportFormat $f): string => $f->value, ReportFormat::cases())),
-            'filters' => $filters,
+            'report_type' => $reportType,
+            'format' => $format,
+            'filters' => $validatedFilters,
         ];
     }
 
@@ -99,12 +112,14 @@ final class CreateReportTool extends AbstractAiTool
     public function authorizeProposal(User $user, array $arguments): void
     {
         $this->denyPortalAccounts($user);
+        $this->authorize($user, 'reports.export');
         $this->authorize($user, ReportType::parse($arguments['report_type'])->permission());
     }
 
     public function execute(array $arguments, User $user): array
     {
         $this->denyPortalAccounts($user);
+        $this->authorize($user, 'reports.export');
 
         $type = ReportType::parse($arguments['report_type']);
         $format = ReportFormat::parse($arguments['format']);

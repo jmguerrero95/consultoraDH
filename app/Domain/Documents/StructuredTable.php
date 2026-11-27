@@ -118,13 +118,13 @@ final class StructuredTable
         // such as "total pagado" would otherwise match the obligation needle
         // "total" and be counted twice.
         $paid = self::findColumn($headers, self::PAID_HEADERS, $rows);
-        $balance = self::findColumn($headers, self::BALANCE_HEADERS, $rows, array_values(array_filter([$paid])));
-        $obligation = self::findColumn($headers, self::OBLIGATION_HEADERS, $rows, array_values(array_filter([$paid, $balance])));
+        $balance = self::findColumn($headers, self::BALANCE_HEADERS, $rows, array_values(array_filter([$paid], static fn ($i): bool => $i !== null)));
+        $obligation = self::findColumn($headers, self::OBLIGATION_HEADERS, $rows, array_values(array_filter([$paid, $balance], static fn ($i): bool => $i !== null)));
         $client = self::findHeaderColumn(
             $headers,
             self::CLIENT_HEADERS,
             $rows,
-            array_values(array_filter([$paid, $balance, $obligation])),
+            array_values(array_filter([$paid, $balance, $obligation], static fn ($i): bool => $i !== null)),
         );
 
         return new self($headers, $rows, $obligation, $paid, $balance, $client);
@@ -453,8 +453,8 @@ final class StructuredTable
             }
         } elseif ($hasDot) {
             // Groups of exactly three after every dot are thousands; anything
-            // else is a decimal point.
-            if (preg_match('/^\d{1,3}(\.\d{3})+$/', $text) || preg_match('/^\d{1,3}(\.\d{3})+\.\d+$/', $text)) {
+            // else is a decimal point. Allow a leading minus sign for negative balances.
+            if (preg_match('/^-?\d{1,3}(\.\d{3})+$/', $text) || preg_match('/^-?\d{1,3}(\.\d{3})+\.\d+$/', $text)) {
                 $text = str_replace('.', '', $text);
             }
         }

@@ -515,17 +515,23 @@ final class FormulaValidator
             }
         }
 
-        if ($upper === 'SUMIF' && $arguments[0] !== 'range') {
-            throw new InvalidArgumentException('SUMIF necesita un rango como primer argumento.');
+        if ($upper === 'SUMIF') {
+            if ($arguments[0] !== 'range') {
+                throw new InvalidArgumentException('SUMIF necesita un rango como primer argumento.');
+            }
+
+            if ($arguments[1] !== 'scalar') {
+                throw new InvalidArgumentException('SUMIF necesita un criterio escalar como segundo argumento.');
+            }
+
+            if (isset($arguments[2]) && $arguments[2] !== 'range') {
+                throw new InvalidArgumentException('SUMIF necesita un rango de suma como tercer argumento.');
+            }
         }
 
         foreach ($arguments as $index => $type) {
             if ($type === 'range' && ! in_array($upper, self::RANGE_ARGUMENTS, true)) {
                 throw new InvalidArgumentException("La función {$upper} no admite rangos como argumento.");
-            }
-
-            if ($type === 'range' && $upper === 'SUMIF' && $index > 1) {
-                throw new InvalidArgumentException('SUMIF no admite rangos en el tercer argumento.');
             }
         }
 

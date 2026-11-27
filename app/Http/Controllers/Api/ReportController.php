@@ -42,6 +42,13 @@ final class ReportController extends Controller
 
         abort_unless($request->user()?->can($type->permission()), 403);
 
+        if ($type === ReportType::LibroOperativo) {
+            return response()->json([
+                'message' => 'El libro operativo solo está disponible para descarga en formato XLSX.',
+                'code' => 'report_download_only',
+            ], 422);
+        }
+
         $report = $this->factory->fromRaw($type->value, $request->all());
 
         return response()->json($report->toArray());
@@ -152,7 +159,7 @@ final class ReportController extends Controller
         $reports = GeneratedReport::query()
             ->where('requested_by', $request->user()->id)
             ->orderByDesc('created_at')
-            ->paginate(min($request->integer('per_page', 20), 100));
+            ->paginate(max(1, min($request->integer('per_page', 20), 100)));
 
         return response()->json([
             'data' => $reports->map(fn (GeneratedReport $r): array => [
@@ -212,7 +219,7 @@ final class ReportController extends Controller
     {
         $schedules = ReportSchedule::query()
             ->orderByDesc('created_at')
-            ->paginate(min($request->integer('per_page', 20), 100));
+            ->paginate(max(1, min($request->integer('per_page', 20), 100)));
 
         return response()->json([
             'data' => $schedules->map(fn (ReportSchedule $s): array => $this->presentSchedule($s))->all(),
@@ -244,6 +251,15 @@ final class ReportController extends Controller
         abort_unless($request->user()?->can($type->permission()), 403);
         abort_unless($request->user()?->can('reports.schedule'), 403);
 
+        if ($type === ReportType::LibroOperativo && $data['format'] !== ReportFormat::Xlsx->value) {
+            return response()->json([
+                'message' => 'El libro operativo sólo se puede programar en XLSX.',
+                'code' => 'invalid_report_format',
+            ], 422);
+        }
+
+        $validatedFilters = ReportFilter::validate($type, $data['filters'] ?? []);
+
         $cadence = ReportCadence::from($data['cadence']);
 
         // The fields this cadence does not use are dropped, so `day_of_week` on a daily
@@ -270,7 +286,7 @@ final class ReportController extends Controller
         $schedule = ReportSchedule::query()->create([
             'name' => $data['name'],
             'report_type' => $type->value,
-            'filters' => $data['filters'] ?? [],
+            'filters' => $validatedFilters,
             'format' => $data['format'],
             'cadence' => $cadence,
             'run_time' => $data['run_time'],

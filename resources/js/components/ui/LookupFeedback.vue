@@ -17,22 +17,25 @@ withDefaults(
         loading?: boolean;
         /** The list could not be fetched. */
         failed?: boolean;
+        /** True when at least one option is currently available in the select. */
+        hasResults?: boolean;
         /** The noun used in the message, in the plural: `clientes`, `empresas`. */
         empty: string;
     }>(),
     {
         loading: false,
         failed: false,
+        hasResults: false,
     },
 );
 </script>
 
 <template>
     <p v-if="loading" class="cdh-form-hint" role="status">Buscando…</p>
-    <p v-else-if="failed" class="cdh-form-hint" role="status">
+    <p v-else-if="failed" class="cdh-form-error" role="alert">
         No fue posible cargar la lista de {{ empty }}. Intente de nuevo.
     </p>
-    <p v-else class="cdh-form-hint" role="status">
+    <p v-else-if="!hasResults" class="cdh-form-hint" role="status">
         Sin resultados. Escriba para buscar {{ empty }}.
     </p>
 </template>

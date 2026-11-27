@@ -7,6 +7,8 @@ namespace App\Domain\Documents\Actions;
 use App\Domain\Audit\AuditAction;
 use App\Domain\Audit\AuditRecorder;
 use App\Domain\Documents\DocumentRequestStatus;
+use App\Domain\Users\UserStatus;
+use App\Jobs\SendWebPushNotification;
 use App\Models\ClientDocumentRequest;
 use App\Models\User;
 
@@ -41,6 +43,34 @@ final class ReviewDocumentRequest
             null,
             $request,
         );
+
+        $portalUserIds = User::query()
+            ->where('account_type', 'client')
+            ->where('client_id', $request->client_id)
+            ->where('status', UserStatus::Active->value)
+            ->pluck('id');
+
+        $isApproved = $newStatus === DocumentRequestStatus::Approved;
+        $pushTitle = $isApproved ? 'Documento aprobado' : 'Documento requiere corrección';
+        $pushBody = $isApproved
+            ? "Tu documento «{$request->title}» fue aprobado por el equipo."
+            : "Tu documento «{$request->title}» requiere un nuevo envío. Toca para ver las indicaciones.";
+
+        foreach ($portalUserIds as $portalUserId) {
+            SendWebPushNotification::dispatch(
+                (int) $portalUserId,
+                $pushTitle,
+                $pushBody,
+                [
+                    'type' => 'document_reviewed',
+                    'category' => 'documents',
+                    'tag' => 'doc-request-'.(int) $request->id,
+                    'url' => '/portal/solicitudes',
+                    'private_title' => 'Actualización de documento · Consultora DH',
+                    'private_body' => 'Tu solicitud de documento fue revisada. Toca para consultar el estado.',
+                ],
+            );
+        }
 
         return $request;
     }

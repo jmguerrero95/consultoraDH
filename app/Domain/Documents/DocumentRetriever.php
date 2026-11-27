@@ -168,7 +168,7 @@ final class DocumentRetriever
         $words = preg_split('/[\s\p{P}]+/u', mb_strtolower($query), -1, PREG_SPLIT_NO_EMPTY) ?: [];
 
         $meaningful = array_filter(
-            array_map(static fn (string $w): string => preg_replace('/[^a-z0-9]/u', '', $w) ?? '', $words),
+            array_map(static fn (string $w): string => preg_replace('/[^\p{L}\p{N}]/u', '', $w) ?? '', $words),
             static fn (string $w): bool => mb_strlen($w) > 2 && ! in_array($w, self::STOP_WORDS, true),
         );
 

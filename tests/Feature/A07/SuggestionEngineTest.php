@@ -62,12 +62,12 @@ final class SuggestionEngineTest extends TestCase
 
         // The authority each action requires, so the authorization assertions
         // test the same permissions the screens themselves enforce.
-        foreach (['ai.use', 'imports.manage', 'receivables.view', 'imports.view'] as $permission) {
+        foreach (['ai.use', 'imports.review', 'receivables.view', 'imports.view'] as $permission) {
             Permission::firstOrCreate(['name' => $permission, 'guard_name' => 'web']);
         }
 
         $this->owner = User::factory()->create();
-        $this->owner->givePermissionTo(['ai.use', 'imports.manage', 'receivables.view', 'imports.view']);
+        $this->owner->givePermissionTo(['ai.use', 'imports.review', 'receivables.view', 'imports.view']);
 
         // Deliberately without `receivables.view`.
         $this->colleague = User::factory()->create();

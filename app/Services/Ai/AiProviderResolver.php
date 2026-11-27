@@ -142,7 +142,13 @@ class AiProviderResolver
         // round of one question shares it; a caller that omits it gets its own.
         $turn ??= substr(bin2hex(random_bytes(6)), 0, 12);
 
-        $candidates = $this->ordered($this->pool->supporting($required), $preferred, $tools !== [], $avoidModel);
+        $candidates = $this->ordered(
+            $this->pool->supporting($required),
+            $preferred,
+            $tools !== [],
+            $avoidModel,
+            ! $requiresClientData,
+        );
 
         // A model that refused tool calling keeps its place for conversation but
         // is not offered a tool payload again, so the same 400 is not repeated
@@ -290,6 +296,10 @@ class AiProviderResolver
 
             $latency = $this->latenciesFrom($startedAt);
             $this->health->recordSuccess($candidate, $latency);
+
+            if ($response->nearRateLimitSeconds !== null && $response->nearRateLimitSeconds > 0) {
+                $this->health->markNearRateLimit($candidate, $response->nearRateLimitSeconds);
+            }
 
             // A structured tool call is positive evidence the model can use the
             // catalogue, so a later tool-bearing turn prefers it. A model that
@@ -587,49 +597,120 @@ class AiProviderResolver
         ?CloudAiProvider $preferred = null,
         bool $preferToolProven = false,
         ?string $avoidModel = null,
+        bool $isPublicTurn = false,
     ): array {
         $wanted = $preferred?->model();
+        $preferTraining = $isPublicTurn && (bool) config('ai.routing.prefer_training_for_public', false);
         $decorated = [];
 
         foreach ($candidates as $candidate) {
             $decorated[] = [
                 'preferred' => (is_string($wanted) && $wanted !== '' && $candidate->model === $wanted) ? 0 : 1,
                 'avoid' => ($avoidModel !== null && $avoidModel !== '' && $candidate->model === $avoidModel) ? 1 : 0,
+                'near_limit' => $this->health->isNearRateLimit($candidate) ? 1 : 0,
                 'tools' => $preferToolProven && ! $this->health->toolsDemonstrated($candidate) ? 1 : 0,
+                'privacy_pref' => $preferTraining && $candidate->dataPolicy === 'standard' ? 1 : 0,
                 'key' => $this->orderKey($candidate),
                 'candidate' => $candidate,
             ];
         }
 
         usort($decorated, static function (array $a, array $b): int {
-            return [$a['preferred'], $a['avoid'], $a['tools'], $a['key']]
-                <=> [$b['preferred'], $b['avoid'], $b['tools'], $b['key']];
+            return [$a['preferred'], $a['avoid'], $a['near_limit'], $a['tools'], $a['privacy_pref'], $a['key']]
+                <=> [$b['preferred'], $b['avoid'], $b['near_limit'], $b['tools'], $b['privacy_pref'], $b['key']];
         });
 
-        return array_map(static fn (array $row): ModelCandidate => $row['candidate'], $decorated);
+        $sorted = array_map(static fn (array $row): ModelCandidate => $row['candidate'], $decorated);
+
+        return $this->interleaveByProvider($sorted);
     }
 
     /**
-     * @return array{int, int, int}
+     * Interleave candidates across independent provider hosts while preserving
+     * each provider's internal ranking and the top overall winner.
+     *
+     * Without interleaving, a provider that contributes many models (such as
+     * OpenRouter's dynamic pool) can consume every attempt in `max_attempts`
+     * during a congested window before failover ever reaches Groq, Cloudflare
+     * or Gemini. Interleaving guarantees round 1 tries the best candidate of
+     * each distinct provider first, then round 2 tries each provider's second
+     * candidate, and so on.
+     *
+     * @param  list<ModelCandidate>  $sorted
+     * @return list<ModelCandidate>
+     */
+    private function interleaveByProvider(array $sorted): array
+    {
+        if (count($sorted) <= 2) {
+            return $sorted;
+        }
+
+        /** @var array<string, list<ModelCandidate>> $buckets */
+        $buckets = [];
+
+        foreach ($sorted as $candidate) {
+            $buckets[$candidate->providerHost()][] = $candidate;
+        }
+
+        if (count($buckets) <= 1) {
+            return $sorted;
+        }
+
+        $interleaved = [];
+        $round = 0;
+
+        while (true) {
+            $added = false;
+
+            foreach ($buckets as $list) {
+                if (isset($list[$round])) {
+                    $interleaved[] = $list[$round];
+                    $added = true;
+                }
+            }
+
+            if (! $added) {
+                break;
+            }
+
+            $round++;
+        }
+
+        return $interleaved;
+    }
+
+    /**
+     * @return array{int, int, int, int}
      */
     private function orderKey(ModelCandidate $candidate): array
     {
         $snapshot = $this->health->snapshot($candidate);
+        $fails = (int) $snapshot['fails'];
         $okAt = $snapshot['last_ok_at'];
         $ttl = max(30, (int) config('ai.health.success_ttl_seconds', 900));
 
-        if ($okAt !== null && (now()->timestamp - (int) $okAt) <= $ttl) {
-            // Proven to work: fastest first.
-            return [0, $snapshot['last_latency_ms'] === null ? 999999 : (int) $snapshot['last_latency_ms'], $candidate->priority];
+        if ($fails === 0 && $okAt !== null && (now()->timestamp - (int) $okAt) <= $ttl) {
+            // Recently proven healthy: keep top-tier models ahead of low-priority
+            // dynamic fallbacks via priority bands, then prefer lowest EWMA latency.
+            $latency = $snapshot['ewma_latency_ms'] ?? $snapshot['last_latency_ms'];
+
+            return [
+                0,
+                intdiv(max(0, $candidate->priority), 50),
+                $latency === null ? 999999 : (int) $latency,
+                $candidate->priority,
+            ];
         }
 
-        if (($snapshot['last_at'] ?? null) === null) {
-            // Never tried: honour the configured order.
-            return [1, $candidate->priority, 0];
+        if ($fails === 0) {
+            // Never tried OR previously succeeded and simply aged past the recency
+            // window with zero failures: honour configured priority instead of
+            // punishing a healthy idle model as degraded.
+            return [1, $candidate->priority, 0, 0];
         }
 
-        // Tried and currently unproven: fewest failures first, then order.
-        return [2, (int) $snapshot['fails'], $candidate->priority];
+        // Tried and failed: fewest failures first, then configured priority.
+        return [2, $fails, $candidate->priority, 0];
     }
 
     private function isBlocked(ModelCandidate $candidate): bool

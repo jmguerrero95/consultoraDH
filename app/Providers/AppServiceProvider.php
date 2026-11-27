@@ -33,6 +33,8 @@ use App\Services\Ai\Tools\DocumentSearchTool;
 use App\Services\Ai\Tools\OperationalTasksTool;
 use App\Services\Ai\Tools\ReceivablesSummaryTool;
 use App\Services\Ai\Tools\ReportPreviewTool;
+use App\Services\Ai\Tools\SamuelLookupTool;
+use App\Services\Ai\Tools\SamuelReadinessTool;
 use App\Services\Ai\Tools\SupportSummaryTool;
 use App\Services\Ai\Tools\TeamDirectoryTool;
 use App\Services\Ai\Tools\WebFetchTool;
@@ -109,6 +111,8 @@ final class AppServiceProvider extends ServiceProvider
         $this->app->singleton(CreateAutomationRuleTool::class);
         $this->app->singleton(ActivateAutomationRuleTool::class);
         $this->app->singleton(DeactivateAutomationRuleTool::class);
+        $this->app->singleton(SamuelLookupTool::class);
+        $this->app->singleton(SamuelReadinessTool::class);
 
         // SSRF guard: the resolver is an interface so the guard can be exercised
         // against controlled answers instead of whatever a real name happens to

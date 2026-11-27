@@ -7,6 +7,7 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppEmptyState from '@/components/ui/AppEmptyState.vue';
 import AppLoading from '@/components/ui/AppLoading.vue';
 import { fecha, fechaHora } from '@/composables/useFormatters';
+import { usePushNotifications } from '@/composables/usePushNotifications';
 import { useAuthStore } from '@/stores/auth';
 import { a05 } from '@/services/a05';
 import { ApiError } from '@/services/http';
@@ -31,6 +32,7 @@ const props = defineProps<{ id: string }>();
 const router = useRouter();
 const route = useRoute();
 const auth = useAuthStore();
+const push = usePushNotifications();
 
 const task = ref<OperationalTask | null>(null);
 const cargando = ref(true);
@@ -56,6 +58,7 @@ async function cargar(): Promise<void> {
 
     try {
         task.value = await a05.tasks.show(id);
+        void push.closeNotificationsByTag(`task-${id}`);
     } catch (e) {
         task.value = null;
         errorMessage.value = e instanceof ApiError
@@ -78,6 +81,7 @@ async function completar(): Promise<void> {
     try {
         task.value = await a05.tasks.complete(task.value.id);
         actionMessage.value = 'Tarea completada.';
+        void push.closeNotificationsByTag(`task-${task.value.id}`);
     } catch (e) {
         errorMessage.value = e instanceof ApiError ? e.message : 'No se pudo completar la tarea.';
     } finally {

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api;
 
+use App\Domain\Ai\AiToolRejected;
 use App\Models\AiActionProposal;
 use App\Models\AiArtifact;
 use App\Models\AiAttachment;
@@ -23,6 +24,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 
 /**
  * Handles one turn of an AI conversation: question → tool calls → answer/proposal.
@@ -250,8 +252,12 @@ final class AiAssistantController extends Controller
 
         $data = $request->only(['conversation_id', 'question']);
 
-        if (empty($data['question'])) {
+        if (! is_string($data['question'] ?? null) || trim($data['question']) === '') {
             return $this->fail('Se requiere una pregunta.', 400);
+        }
+
+        if (mb_strlen($data['question']) > 12000) {
+            return $this->fail('La pregunta supera el máximo permitido (12.000 caracteres).', 422);
         }
 
         if (! empty($data['conversation_id'])) {
@@ -452,8 +458,12 @@ final class AiAssistantController extends Controller
 
         $data = $request->only(['message']);
 
-        if (empty($data['message'])) {
+        if (! is_string($data['message'] ?? null) || trim($data['message']) === '') {
             return $this->fail('Se requiere un mensaje.', 400);
+        }
+
+        if (mb_strlen($data['message']) > 12000) {
+            return $this->fail('El mensaje supera el máximo permitido (12.000 caracteres).', 422);
         }
 
         $clientTurnId = $this->clientTurnId($request);
@@ -471,6 +481,7 @@ final class AiAssistantController extends Controller
                     'provider' => $replay['provider'],
                     'model' => $replay['model'],
                     'proposals' => $replay['proposals'],
+                    'tools' => $replay['tools'] ?? [],
                     'artifacts' => $replay['artifacts'] ?? [],
                     'client_turn_id' => $clientTurnId,
                     'replayed' => true,
@@ -503,6 +514,7 @@ final class AiAssistantController extends Controller
             'provider' => $result['provider'],
             'model' => $result['model'],
             'proposals' => $result['proposals'],
+            'tools' => $result['tools'] ?? [],
             'artifacts' => $result['artifacts'] ?? [],
             'client_turn_id' => $clientTurnId,
         ]);
@@ -563,8 +575,16 @@ final class AiAssistantController extends Controller
             ]);
         } catch (AiProposalNotConfirmable $e) {
             return $this->fail($e->getMessage(), 400);
+        } catch (AiToolRejected $e) {
+            return $this->fail($e->getMessage(), 422);
         } catch (\Throwable $e) {
-            return $this->fail($e->getMessage(), 500);
+            Log::error('AI proposal confirmation failed', [
+                'proposal_id' => $proposal->id,
+                'tool' => $proposal->tool,
+                'error' => $e->getMessage(),
+            ]);
+
+            return $this->fail('No fue posible ejecutar la propuesta solicitada.', 500);
         }
     }
 
@@ -587,8 +607,16 @@ final class AiAssistantController extends Controller
                 'proposal_id' => $proposal->id,
                 'tool' => $proposal->tool,
             ]);
+        } catch (AiProposalNotConfirmable $e) {
+            return $this->fail($e->getMessage(), 400);
         } catch (\Throwable $e) {
-            return $this->fail($e->getMessage(), 500);
+            Log::error('AI proposal rejection failed', [
+                'proposal_id' => $proposal->id,
+                'tool' => $proposal->tool,
+                'error' => $e->getMessage(),
+            ]);
+
+            return $this->fail('No fue posible rechazar la propuesta solicitada.', 500);
         }
     }
 
@@ -622,7 +650,7 @@ final class AiAssistantController extends Controller
         // down and a backup is carrying the turn, whether nothing has answered
         // recently, or whether a quota wall is the reason. It never says "operativo"
         // merely because a key is configured.
-        $seconds = max(1, (int) config('ai.status_cache_seconds', 20));
+        $seconds = max(1, (int) config('ai.status_cache_seconds', 60));
 
         $status = Cache::remember('ai.status', $seconds, function (): array {
             $primary = $this->resolver->primary();
@@ -642,7 +670,7 @@ final class AiAssistantController extends Controller
                 // Safe, additive report: per-operation state, counts and model ids.
                 // No key, URL, prompt or record.
                 'capabilities' => $capabilities,
-                'independent_providers' => $this->availability->independentPrivateProviders(),
+                'independent_providers' => (int) ($capabilities['internal_data']['independent_providers'] ?? 0),
                 // The JSON key stays `active_model`; the method is `activeModel()`.
                 // Calling the snake_case name meant `/api/ai/status` threw
                 // `Call to undefined method` and answered 500 — so the whole

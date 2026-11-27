@@ -11,6 +11,8 @@ use App\Domain\Support\SupportAttachmentRejected;
 use App\Domain\Support\SupportMessageChannel;
 use App\Domain\Support\SupportMessageKind;
 use App\Domain\Support\SupportMessageSenderKind;
+use App\Domain\Users\UserStatus;
+use App\Jobs\SendWebPushNotification;
 use App\Models\SupportConversation;
 use App\Models\SupportMessage;
 use App\Models\SupportReadState;
@@ -30,7 +32,7 @@ class AppendClientMessage
             throw new \DomainException('Conversation cannot receive client messages');
         }
 
-        return DB::transaction(function () use ($conversation, $bodyText, $author, $attachmentIds) {
+        $result = DB::transaction(function () use ($conversation, $bodyText, $author, $attachmentIds) {
             // Re-read conversation under row lock to ensure authoritative state
             $conversation = SupportConversation::query()
                 ->whereKey($conversation->id)
@@ -74,26 +76,69 @@ class AppendClientMessage
                 $this->scheduleFirstResponseSla($conversation);
             }
 
-            // Update client's read state
-            $readState = SupportReadState::firstOrCreate(
-                ['conversation_id' => $conversation->id, 'user_id' => $author->id],
-                ['last_read_message_id' => $message->id, 'read_at' => now()]
-            );
-            $readState->update(['last_read_message_id' => $message->id, 'read_at' => now()]);
+            // Update client's read state when an authenticated author exists
+            if ($author !== null) {
+                $readState = SupportReadState::firstOrCreate(
+                    ['conversation_id' => $conversation->id, 'user_id' => $author->id],
+                    ['last_read_message_id' => $message->id, 'read_at' => now()]
+                );
+                $readState->update(['last_read_message_id' => $message->id, 'read_at' => now()]);
+            }
 
             // Dispatch broadcast after commit
             DB::afterCommit(function () use ($message, $conversation, $author, $wasWaitingStaff) {
                 event(new SupportMessageCreated($message->fresh(['author', 'attachments'])));
-                event(new SupportReadStateUpdated($conversation, $author, $message->id));
 
-                // If this is a new conversation (no previous client messages), also broadcast conversation created
-                if ($wasWaitingStaff && $conversation->origin_channel === 'portal') {
-                    event(new SupportConversationCreated($conversation->fresh(['client', 'queue']), $author));
+                if ($author !== null) {
+                    event(new SupportReadStateUpdated($conversation, $author, $message->id));
+
+                    // If this is a new conversation (no previous client messages), also broadcast conversation created
+                    if ($wasWaitingStaff && $conversation->origin_channel === SupportMessageChannel::Portal) {
+                        event(new SupportConversationCreated($conversation->fresh(['client', 'queue']), $author));
+                    }
                 }
             });
 
             return $message->fresh(['attachments']);
         });
+
+        // Notify assigned staff member, or active queue members when unassigned.
+        $freshConv = $conversation->fresh(['queue']);
+        if ($freshConv !== null) {
+            $recipientIds = [];
+            if ($freshConv->assigned_to_user_id) {
+                $recipientIds = [(int) $freshConv->assigned_to_user_id];
+            } elseif ($freshConv->queue) {
+                $recipientIds = $freshConv->queue->members()
+                    ->whereHas('user', fn ($q) => $q->where('status', UserStatus::Active->value))
+                    ->limit(15)
+                    ->pluck('user_id')
+                    ->map(fn ($id): int => (int) $id)
+                    ->all();
+            }
+
+            $queueName = $freshConv->queue?->name ?? 'Soporte';
+            $subject = mb_substr((string) ($freshConv->subject ?: "Conversación #{$freshConv->id}"), 0, 90);
+
+            foreach (array_unique($recipientIds) as $staffId) {
+                SendWebPushNotification::dispatch(
+                    $staffId,
+                    "Nuevo mensaje en soporte · {$queueName}",
+                    "Conversación #{$freshConv->id} · {$subject}\nEsperando respuesta del equipo.",
+                    [
+                        'type' => 'support_message',
+                        'category' => 'support',
+                        'conversation_id' => (int) $freshConv->id,
+                        'tag' => 'support-conv-'.(int) $freshConv->id,
+                        'url' => "/soporte/{$freshConv->id}",
+                        'private_title' => 'Nuevo mensaje de cliente · Soporte',
+                        'private_body' => "Tienes un mensaje pendiente en la conversación #{$freshConv->id}.",
+                    ],
+                );
+            }
+        }
+
+        return $result;
     }
 
     private function scheduleFirstResponseSla(SupportConversation $conversation): void

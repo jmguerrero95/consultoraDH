@@ -11,6 +11,7 @@ use App\Models\User;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
+use Minishlink\WebPush\VAPID;
 
 /**
  * One resolver for every credential that can be changed from the interface.
@@ -55,6 +56,16 @@ final class IntegrationConfig
     public const WEBPUSH_PUBLIC_KEY = 'webpush.public_key';
 
     public const WEBPUSH_PRIVATE_KEY = 'webpush.private_key';
+
+    public const WEBPUSH_SUBJECT = 'webpush.subject';
+
+    public const SAMUEL_BASE_URL = 'samuel.base_url';
+
+    public const SAMUEL_USERNAME = 'samuel.username';
+
+    public const SAMUEL_PASSWORD = 'samuel.password';
+
+    public const SAMUEL_ALIADA_ID = 'samuel.aliada_id';
 
     /** How long the secret being replaced keeps being accepted. */
     public const WEBHOOK_SECRET_GRACE_HOURS = 24;
@@ -199,6 +210,100 @@ final class IntegrationConfig
     public function vapidSource(): string
     {
         return $this->source(self::WEBPUSH_PUBLIC_KEY, 'services.webpush.public_key');
+    }
+
+    public function vapidSubject(): string
+    {
+        $configured = $this->value(self::WEBPUSH_SUBJECT, 'services.webpush.subject');
+
+        if ($configured !== null) {
+            return $configured;
+        }
+
+        $appUrl = config('app.url');
+
+        return is_string($appUrl) && str_starts_with($appUrl, 'https://')
+            ? $appUrl
+            : 'https://localhost';
+    }
+
+    public function vapidSubjectValid(): bool
+    {
+        return $this->isValidVapidSubject($this->vapidSubject());
+    }
+
+    public function isValidVapidSubject(string $subject): bool
+    {
+        $subject = trim($subject);
+
+        if ($subject === '') {
+            return false;
+        }
+
+        if (str_starts_with($subject, 'mailto:')) {
+            $email = substr($subject, 7);
+
+            if (! filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                return false;
+            }
+
+            $domain = strtolower((string) substr(strrchr($email, '@') ?: '', 1));
+
+            return $domain !== ''
+                && ! str_ends_with($domain, '.local')
+                && ! str_ends_with($domain, '.localhost')
+                && ! str_ends_with($domain, '.test')
+                && ! str_ends_with($domain, '.invalid')
+                && $domain !== 'localhost';
+        }
+
+        if (str_starts_with($subject, 'https://')) {
+            if (! filter_var($subject, FILTER_VALIDATE_URL)) {
+                return false;
+            }
+
+            $host = strtolower((string) parse_url($subject, PHP_URL_HOST));
+
+            return $host !== ''
+                && $host !== 'localhost'
+                && ! str_ends_with($host, '.local')
+                && ! str_ends_with($host, '.localhost')
+                && ! str_ends_with($host, '.test')
+                && ! str_ends_with($host, '.invalid');
+        }
+
+        return false;
+    }
+
+    public function saveVapidSubject(string $subject, ?User $actor = null): void
+    {
+        $cleaned = trim($subject);
+
+        if (! $this->isValidVapidSubject($cleaned)) {
+            throw new InvalidArgumentException(
+                'El identificador VAPID debe ser una URL https:// válida o un correo mailto: con dominio real (no .local).'
+            );
+        }
+
+        $this->put(self::WEBPUSH_SUBJECT, $cleaned, $actor);
+
+        $this->audit->record(AuditAction::PushSettingsUpdated, $actor, [
+            'updated_subject' => true,
+        ]);
+    }
+
+    public function generateVapidKeys(?User $actor = null): string
+    {
+        $keys = VAPID::createVapidKeys();
+        $publicKey = (string) ($keys['publicKey'] ?? '');
+        $privateKey = (string) ($keys['privateKey'] ?? '');
+
+        $this->saveVapidKeys([
+            'public_key' => $publicKey,
+            'private_key' => $privateKey,
+        ], $actor);
+
+        return $publicKey;
     }
 
     /**
@@ -358,6 +463,128 @@ final class IntegrationConfig
         $this->audit->record(AuditAction::PushSettingsUpdated, $actor, [
             'rotated_public_key' => true,
             'rotated_private_key' => true,
+        ]);
+    }
+
+    public function samuelBaseUrl(): string
+    {
+        $configured = $this->value(self::SAMUEL_BASE_URL, 'services.samuel.base_url')
+            ?? 'http://64.79.71.234/Samuel/';
+
+        return rtrim(trim($configured), '/').'/';
+    }
+
+    public function samuelUsername(): ?string
+    {
+        return $this->value(self::SAMUEL_USERNAME, 'services.samuel.username');
+    }
+
+    public function samuelPassword(): ?string
+    {
+        return $this->value(self::SAMUEL_PASSWORD, 'services.samuel.password');
+    }
+
+    public function samuelAliadaId(): ?int
+    {
+        $raw = $this->value(self::SAMUEL_ALIADA_ID, 'services.samuel.aliada_id');
+
+        if ($raw === null || ! is_numeric($raw)) {
+            return null;
+        }
+
+        $value = (int) $raw;
+
+        return $value > 0 ? $value : null;
+    }
+
+    public function samuelConfigured(): bool
+    {
+        return $this->samuelUsername() !== null && $this->samuelPassword() !== null;
+    }
+
+    public function samuelSource(): string
+    {
+        return $this->source(self::SAMUEL_USERNAME, 'services.samuel.username');
+    }
+
+    /**
+     * Store Samuel Empresarial connection credentials encrypted at rest.
+     *
+     * Never logs or audits raw credential values.
+     *
+     * @param  array{base_url?: string|null, username?: string|null, password?: string|null, aliada_id?: int|string|null}  $values
+     */
+    public function saveSamuelCredentials(array $values, ?User $actor = null): void
+    {
+        if (array_key_exists('base_url', $values)) {
+            $url = trim((string) $values['base_url']);
+
+            if ($url === '' || ! filter_var($url, FILTER_VALIDATE_URL)) {
+                throw new InvalidArgumentException('La URL base de Samuel debe ser una dirección http:// o https:// válida.');
+            }
+
+            $parts = parse_url($url);
+            $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+            $host = strtolower(trim((string) ($parts['host'] ?? ''), '[]'));
+
+            if (! in_array($scheme, ['http', 'https'], true) || $host === '') {
+                throw new InvalidArgumentException('La URL base de Samuel solo permite esquema http:// o https:// con un host válido.');
+            }
+
+            if (isset($parts['user']) || isset($parts['pass'])) {
+                throw new InvalidArgumentException('La URL base de Samuel no debe incluir credenciales embebidas.');
+            }
+
+            $allowTestHost = app()->environment('testing') && str_ends_with($host, '.test');
+            $isBlockedName = in_array($host, ['localhost', 'ip6-localhost', 'metadata.google.internal', 'app', 'postgres', 'redis', 'nginx'], true)
+                || str_ends_with($host, '.local')
+                || str_ends_with($host, '.localhost')
+                || str_ends_with($host, '.internal');
+
+            if ($isBlockedName && ! $allowTestHost) {
+                throw new InvalidArgumentException('La URL base de Samuel no puede apuntar a hosts locales o internos.');
+            }
+
+            if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+                $isPublicIp = filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+                if (! $isPublicIp) {
+                    throw new InvalidArgumentException('La URL base de Samuel no puede apuntar a direcciones IP privadas, loopback o de metadatos.');
+                }
+            }
+        }
+
+        if (array_key_exists('username', $values) && trim((string) $values['username']) === '') {
+            throw new InvalidArgumentException('El usuario de Samuel no puede estar vacío.');
+        }
+
+        if (array_key_exists('password', $values) && trim((string) $values['password']) === '') {
+            throw new InvalidArgumentException('La clave de Samuel no puede estar vacía.');
+        }
+
+        $map = [
+            'base_url' => self::SAMUEL_BASE_URL,
+            'username' => self::SAMUEL_USERNAME,
+            'password' => self::SAMUEL_PASSWORD,
+            'aliada_id' => self::SAMUEL_ALIADA_ID,
+        ];
+
+        DB::transaction(function () use ($values, $map, $actor): void {
+            foreach ($map as $input => $key) {
+                if (! array_key_exists($input, $values)) {
+                    continue;
+                }
+
+                $clean = $this->clean($values[$input]);
+                if ($input === 'base_url' && $clean !== null) {
+                    $clean = rtrim($clean, '/').'/';
+                }
+
+                $this->put($key, $clean, $actor);
+            }
+        });
+
+        $this->audit->record(AuditAction::SamuelCredentialsUpdated, $actor, [
+            'keys' => array_keys(array_intersect_key($values, $map)),
         ]);
     }
 

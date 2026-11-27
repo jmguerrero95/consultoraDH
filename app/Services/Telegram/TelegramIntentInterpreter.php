@@ -151,6 +151,17 @@ final class TelegramIntentInterpreter
             );
         }
 
+        if ($this->mentions($lower, ['resumen del dia', 'resumen diario', 'resumen de hoy', 'mi dia', 'como vamos hoy']) || $normal === 'resumen') {
+            return new TelegramInterpretation(TelegramIntent::Summary);
+        }
+
+        if ($this->mentions($lower, ['soporte', 'conversaciones', 'tickets', 'chats sin responder', 'mensajes de clientes'])) {
+            return new TelegramInterpretation(
+                intent: TelegramIntent::Support,
+                globalScope: $this->wantsGlobalScope($lower),
+            );
+        }
+
         if ($this->mentions($lower, ['ayuda', 'que puedes hacer', 'comandos', 'help'])) {
             return new TelegramInterpretation(TelegramIntent::Help);
         }
@@ -413,12 +424,16 @@ final class TelegramIntentInterpreter
             return $this->safeDate($year, (int) $m[2], (int) $m[1]);
         }
 
-        // "30 de octubre de 2026".
+        // "30 de octubre de 2026" — when no year is written, tasks/reminders
+        // refer to the next upcoming occurrence of that date, not last year.
         if (preg_match('/\b(\d{1,2})\s+de\s+('.implode('|', array_keys(self::MONTHS)).')(?:\s+de\s+(\d{4}))?\b/u', $normal, $m) === 1) {
             $month = self::MONTHS[$m[2]];
-            $year = isset($m[3]) && $m[3] !== '' ? (int) $m[3] : $this->nearestYearFor($month, $now);
+            $day = (int) $m[1];
+            $year = isset($m[3]) && $m[3] !== ''
+                ? (int) $m[3]
+                : $this->nextUpcomingYearFor($month, $day, $now);
 
-            return $this->safeDate($year, $month, (int) $m[1]);
+            return $this->safeDate($year, $month, $day);
         }
 
         if (preg_match('/\bpasado\s+manana\b/u', $normal) === 1) {
@@ -462,6 +477,18 @@ final class TelegramIntentInterpreter
     private function nearestYearFor(int $month, Carbon $now): int
     {
         return $month > (int) $now->month ? (int) $now->year - 1 : (int) $now->year;
+    }
+
+    private function nextUpcomingYearFor(int $month, int $day, Carbon $now): int
+    {
+        $year = (int) $now->year;
+        $candidate = $this->safeDate($year, $month, $day);
+
+        if ($candidate !== null && $candidate->lt($now->copy()->startOfDay())) {
+            return $year + 1;
+        }
+
+        return $year;
     }
 
     /**

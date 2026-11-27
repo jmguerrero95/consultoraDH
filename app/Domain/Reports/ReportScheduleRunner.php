@@ -6,6 +6,7 @@ namespace App\Domain\Reports;
 
 use App\Domain\Audit\AuditAction;
 use App\Domain\Audit\AuditRecorder;
+use App\Jobs\SendWebPushNotification;
 use App\Models\GeneratedReport;
 use App\Models\ReportSchedule;
 use App\Models\ReportScheduleRun;
@@ -351,6 +352,35 @@ final class ReportScheduleRunner
             );
         } catch (\Throwable $e) {
             Log::warning('Report ready Telegram notice could not be queued', [
+                'report_id' => $report->id,
+                'error_class' => $e::class,
+            ]);
+        }
+
+        // Web Push notification for scheduled reports (zero client PII on lock screen).
+        try {
+            if ($owner->allowsPushCategory('reports_ai')) {
+                $format = strtoupper((string) ($schedule->format ?? 'PDF'));
+
+                SendWebPushNotification::dispatch(
+                    (int) $owner->id,
+                    'Reporte programado listo',
+                    "«{$schedule->name}» ({$format})\nDisponible para consultar y descargar.",
+                    [
+                        'type' => 'report_ready',
+                        'category' => 'reports_ai',
+                        'generated_report_id' => (int) $report->id,
+                        'tag' => 'report-ready-'.(int) $report->id,
+                        'require_interaction' => false,
+                        'urgency' => 'normal',
+                        'url' => '/reportes',
+                        'private_title' => 'Reporte listo · Consultora DH',
+                        'private_body' => 'Su reporte programado ya está disponible.',
+                    ],
+                );
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Report ready Web Push notice could not be queued', [
                 'report_id' => $report->id,
                 'error_class' => $e::class,
             ]);

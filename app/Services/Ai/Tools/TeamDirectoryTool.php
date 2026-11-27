@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Ai\Tools;
 
 use App\Models\User;
+use App\Support\Validation\SafeSearch;
 
 /**
  * The people a task may be assigned to, by name and id.
@@ -84,7 +85,7 @@ final class TeamDirectoryTool extends AbstractAiTool
             ->orderBy('name');
 
         if ($arguments['query'] !== '') {
-            $query->where('name', 'like', '%'.$arguments['query'].'%');
+            $query->where('name', 'ilike', SafeSearch::likeNeedle($arguments['query']));
         }
 
         $people = $query->limit(50)

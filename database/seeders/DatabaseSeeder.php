@@ -200,6 +200,18 @@ final class DatabaseSeeder extends Seeder
         'web_fetch',
         'artifacts.create',
         'mcp.tokens.manage',
+
+        /*
+         | Samuel Empresarial integration permissions.
+         |
+         | `samuel.view` reads cached catalogs, mappings, sync logs and runs
+         | read-only lookups; `samuel.operate` updates PILA profiles, imports
+         | affiliates and executes operational Samuel actions; `samuel.manage`
+         | manages encrypted credentials, catalog sync and entity mappings.
+         */
+        'samuel.view',
+        'samuel.operate',
+        'samuel.manage',
     ];
 
     /**
@@ -356,6 +368,22 @@ final class DatabaseSeeder extends Seeder
      */
     private const MATRIX_A07 = [
         'Super Admin' => ['ai.use', 'ai.manage', 'web_search', 'web_fetch', 'artifacts.create', 'mcp.tokens.manage'],
+    ];
+
+    /**
+     * Samuel Empresarial integration permission matrix.
+     *
+     * Client role holds zero Samuel permissions.
+     *
+     * @var array<string, list<string>>
+     */
+    private const MATRIX_SAMUEL = [
+        'Super Admin' => ['samuel.view', 'samuel.operate', 'samuel.manage'],
+        'Administrator' => ['samuel.view', 'samuel.operate', 'samuel.manage'],
+        'Operations' => ['samuel.view', 'samuel.operate'],
+        'Collections' => ['samuel.view'],
+        'Support' => ['samuel.view'],
+        'Read Only' => ['samuel.view'],
     ];
 
     /**
@@ -518,6 +546,7 @@ final class DatabaseSeeder extends Seeder
             ...array_merge(...array_values(self::MATRIX_A05)),
             ...array_merge(...array_values(self::MATRIX_A06)),
             ...array_merge(...array_values(self::MATRIX_A07)),
+            ...array_merge(...array_values(self::MATRIX_SAMUEL)),
             'settings.view',
         ];
 
@@ -564,6 +593,10 @@ final class DatabaseSeeder extends Seeder
         // today answers about the portfolio rather than about one person's own
         // records.
         foreach (self::MATRIX_A07 as $roleName => $permissions) {
+            Role::findByName($roleName, 'web')->givePermissionTo($permissions);
+        }
+
+        foreach (self::MATRIX_SAMUEL as $roleName => $permissions) {
             Role::findByName($roleName, 'web')->givePermissionTo($permissions);
         }
 

@@ -22,6 +22,11 @@ final readonly class AiResponse
         public ?string $model = null,
         /** The provider's own identifier for this turn, for the audit trail. */
         public ?string $responseId = null,
+        /**
+         * Proactive rate-limit yield hint (in seconds) parsed from 200 response
+         * headers when remaining requests or tokens are nearly exhausted.
+         */
+        public ?int $nearRateLimitSeconds = null,
     ) {}
 
     public function hasToolCalls(): bool

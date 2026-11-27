@@ -232,7 +232,28 @@ final class WebFetchTool extends AbstractAiTool
             }
 
             if ($response->failed()) {
-                throw new AiToolRejected('Error fetching URL: '.$response->status().' '.$response->statusText());
+                throw new AiToolRejected('Error fetching URL: '.$response->status().' '.$response->reason());
+            }
+
+            // Check for redirect BEFORE Content-Type allowlist: 301/302/303/307/308
+            // responses frequently omit Content-Type or return an empty body.
+            $status = $response->status();
+            if (in_array($status, [301, 302, 303, 307, 308], true)) {
+                $location = $response->header('Location');
+                if (! $location) {
+                    break; // No location header, stop
+                }
+
+                $redirectCount++;
+                if ($redirectCount > self::MAX_REDIRECTS) {
+                    throw new AiToolRejected('Demasiadas redirecciones (máx. '.self::MAX_REDIRECTS.').');
+                }
+
+                // Resolve relative redirects
+                $currentUrl = $this->resolveRedirect($currentUrl, $location);
+                $finalUrl = $currentUrl;
+
+                continue;
             }
 
             // A sender that declares an oversized length is refused before the
@@ -257,26 +278,6 @@ final class WebFetchTool extends AbstractAiTool
 
             if (! $isAllowedType) {
                 throw new AiToolRejected("Tipo de contenido no permitido: {$contentType}. Solo se aceptan text/html, text/plain, application/xhtml+xml, application/xml.");
-            }
-
-            // Check for redirect
-            $status = $response->status();
-            if (in_array($status, [301, 302, 303, 307, 308], true)) {
-                $location = $response->header('Location');
-                if (! $location) {
-                    break; // No location header, stop
-                }
-
-                $redirectCount++;
-                if ($redirectCount > self::MAX_REDIRECTS) {
-                    throw new AiToolRejected('Demasiadas redirecciones (máx. '.self::MAX_REDIRECTS.').');
-                }
-
-                // Resolve relative redirects
-                $currentUrl = $this->resolveRedirect($currentUrl, $location);
-                $finalUrl = $currentUrl;
-
-                continue;
             }
 
             $finalResponse = $response;

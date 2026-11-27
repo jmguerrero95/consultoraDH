@@ -17,6 +17,24 @@
          development (or before a build) `Vite::asset` throws and we simply skip
          the preload rather than emit a broken path. --}}
     @php
+        // When a remote/HTTPS client (e.g. Tailscale) visits the app while the
+        // local Vite dev server left a `public/hot` file pointing to localhost,
+        // fall back to the compiled `/build` manifest so remote browsers never
+        // request unreachable/mixed-content `http://localhost:5173` assets.
+        $hotFile = public_path('hot');
+        $manifestFile = public_path('build/manifest.json');
+        $requestHost = request()->getHost();
+        $isLocalRequestHost = in_array($requestHost, ['localhost', '127.0.0.1', '::1', 'nginx-e2e', 'nginx-e2e.local'], true);
+
+        if (! $isLocalRequestHost && is_file($hotFile) && is_file($manifestFile)) {
+            $hotUrl = trim((string) @file_get_contents($hotFile));
+            $hotHost = parse_url($hotUrl, PHP_URL_HOST);
+
+            if (in_array($hotHost, ['localhost', '127.0.0.1', '::1'], true)) {
+                \Illuminate\Support\Facades\Vite::useHotFile(storage_path('framework/vite-hot-disabled'));
+            }
+        }
+
         $fontPreloads = [];
 
         foreach ([
@@ -39,7 +57,7 @@
 
     {{-- PWA manifest --}}
     <link rel="manifest" href="/manifest.json">
-    <meta name="theme-color" content="#1094D6">
+    <meta name="theme-color" content="#0C2742">
 
     {{-- Official brand icons. The query string busts the old generic favicon
          without touching user data, cookies or service worker caches. --}}
@@ -52,12 +70,11 @@
     <meta name="application-name" content="Consultora DH">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="Consultora DH">
 
     {{-- iOS startup images. Android builds its native splash from the manifest
-         colour and the maskable icons; iOS needs an explicit per-device link.
-         The default status bar style keeps the artwork visible. --}}
+         colour and the maskable icons; iOS needs an explicit per-device link. --}}
     <link rel="apple-touch-startup-image" href="/branding/splash/splash-640x1136.png" media="(device-width: 320px) and (device-height: 568px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)">
     <link rel="apple-touch-startup-image" href="/branding/splash/splash-750x1334.png" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)">
     <link rel="apple-touch-startup-image" href="/branding/splash/splash-828x1792.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)">
@@ -67,6 +84,8 @@
     <link rel="apple-touch-startup-image" href="/branding/splash/splash-1242x2688.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
     <link rel="apple-touch-startup-image" href="/branding/splash/splash-1284x2778.png" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
     <link rel="apple-touch-startup-image" href="/branding/splash/splash-1290x2796.png" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+    <link rel="apple-touch-startup-image" href="/branding/splash/splash-1290x2796.png" media="(device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+    <link rel="apple-touch-startup-image" href="/branding/splash/splash-1290x2796.png" media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
     <link rel="apple-touch-startup-image" href="/branding/splash/splash-1536x2048.png" media="(device-width: 768px) and (device-height: 1024px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)">
     <link rel="apple-touch-startup-image" href="/branding/splash/splash-1668x2224.png" media="(device-width: 834px) and (device-height: 1112px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)">
     <link rel="apple-touch-startup-image" href="/branding/splash/splash-2048x2732.png" media="(device-width: 1024px) and (device-height: 1366px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)">

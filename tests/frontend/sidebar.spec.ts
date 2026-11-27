@@ -45,14 +45,14 @@ describe('AdminSidebar', () => {
         setActivePinia(createPinia());
     });
 
-    it('lists every entry declared with router metadata', () => {
+    it('lists every grouped entry declared with router metadata', () => {
         signIn();
 
         const labels = mountSidebar()
             .findAll('.cdh-nav-link')
             .map((link) => link.text());
 
-        expect(labels).toEqual(['Inicio', 'Mi perfil', 'Configuración']);
+        expect(labels).toEqual(['Inicio', 'Configuración']);
     });
 
     it('does not list a route twice', () => {
@@ -75,26 +75,35 @@ describe('AdminSidebar', () => {
             .findAll('.cdh-nav-link')
             .map((link) => link.text());
 
-        expect(labels).toEqual(['Inicio', 'Mi perfil']);
+        expect(labels).toEqual(['Inicio']);
     });
 
     it('shows no entries at all to a guest', () => {
         expect(mountSidebar().findAll('.cdh-nav-link')).toHaveLength(0);
     });
 
-    it('marks the entry of the current screen', async () => {
-        signIn();
+    it('marks the parent entry active on nested detail and settings routes', async () => {
+        signIn(['settings.view', 'clients.view']);
 
         const router = createAppRouter(createMemoryHistory());
 
-        await router.push('/profile');
+        await router.push('/settings/system-status');
 
-        const active = mount(AdminSidebar, { global: { plugins: [router] } })
+        const activeSettings = mount(AdminSidebar, { global: { plugins: [router] } })
             .findAll('.cdh-nav-link')
             .filter((link) => link.classes().includes('cdh-nav-link--active'))
             .map((link) => link.text());
 
-        expect(active).toEqual(['Mi perfil']);
+        expect(activeSettings).toEqual(['Configuración']);
+
+        await router.push('/clients/42');
+
+        const activeClient = mount(AdminSidebar, { global: { plugins: [router] } })
+            .findAll('.cdh-nav-link')
+            .filter((link) => link.classes().includes('cdh-nav-link--active'))
+            .map((link) => link.text());
+
+        expect(activeClient).toEqual(['Clientes']);
     });
 
     it('brands itself as Consultora DH', () => {

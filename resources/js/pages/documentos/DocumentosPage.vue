@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { onMounted, ref, watch } from 'vue';
 
 import AppAlert from '@/components/ui/AppAlert.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -47,9 +47,27 @@ const nuevaSolicitud = ref({
 const nuevoTipo = ref({ name: '', slug: '', description: '', retention_days: '' });
 const archivos = ref<File[]>([]);
 
+const documentosCargados = ref(false);
+
 onMounted(async () => {
     await recargar();
 });
+
+watch(pestana, (tab) => {
+    if (tab === 'documentos' && !documentosCargados.value) {
+        void cargarDocumentos();
+    }
+});
+
+async function cargarDocumentos(): Promise<void> {
+    try {
+        const listaDocumentos = await a05.documents.list({ per_page: 25 });
+        documents.value = listaDocumentos.data ?? [];
+        documentosCargados.value = true;
+    } catch {
+        documents.value = [];
+    }
+}
 
 async function recargar(): Promise<void> {
     cargando.value = true;
@@ -59,12 +77,17 @@ async function recargar(): Promise<void> {
         const [listaTipos, listaSolicitudes, listaDocumentos] = await Promise.all([
             a05.documents.types().catch(() => ({ data: [] })),
             a05.documents.listRequests({ per_page: 25 }).catch(() => ({ data: [] })),
-            a05.documents.list({ per_page: 25 }).catch(() => ({ data: [] })),
+            pestana.value === 'documentos' || documentosCargados.value
+                ? a05.documents.list({ per_page: 25 }).catch(() => ({ data: [] }))
+                : Promise.resolve(null),
         ]);
 
         types.value = listaTipos.data ?? [];
         requests.value = listaSolicitudes.data ?? [];
-        documents.value = listaDocumentos.data ?? [];
+        if (listaDocumentos !== null) {
+            documents.value = listaDocumentos.data ?? [];
+            documentosCargados.value = true;
+        }
     } catch (e) {
         errorMessage.value = e instanceof ApiError ? e.message : 'No se pudieron cargar los documentos.';
     } finally {
@@ -141,7 +164,11 @@ async function revisar(request: ClientDocumentRequest, decision: 'approve' | 're
             : 'Motivo del rechazo (obligatorio):',
     );
 
-    if (decision === 'reject' && (note === null || note.trim() === '')) {
+    if (note === null) {
+        return;
+    }
+
+    if (decision === 'reject' && note.trim() === '') {
         return;
     }
 
@@ -277,8 +304,8 @@ async function subirDocumento(): Promise<void> {
                                 <option v-for="t in types" :key="t.id" :value="t.id">{{ t.name }}</option>
                             </select>
                             <p v-if="types.length === 0" class="small text-muted mt-1 mb-0">
-                                Todavía no hay tipos de documento configurados. Críe uno en «Tipos
-                                de documento» y vuelve a esta pantalla.
+                                Todavía no hay tipos de documento configurados. Cree uno en «Nuevo tipo
+                                de documento» y vuelva a esta pantalla.
                             </p>
                         </div>
                         <div>
@@ -305,7 +332,7 @@ async function subirDocumento(): Promise<void> {
                         </div>
                         <AppButton
                             variant="primary"
-                            :disabled="nuevaSolicitud.client_id === '' || nuevaSolicitud.document_type_id === '' || nuevaSolicitud.title === ''"
+                            :disabled="!nuevaSolicitud.client_id || nuevaSolicitud.document_type_id === '' || nuevaSolicitud.title === ''"
                             @click="crearSolicitud"
                         >
                             Solicitar

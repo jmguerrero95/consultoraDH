@@ -153,7 +153,7 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-    <section class="cdh-content">
+    <div>
         <header class="cdh-page-header">
             <div>
                 <h1 class="cdh-page-header__title">{{ heading }}</h1>
@@ -166,13 +166,16 @@ async function submit(): Promise<void> {
                     }}
                 </p>
             </div>
+
+            <AppButton variant="secondary" icon="bi-arrow-left" :to="{ name: 'clients' }">
+                Volver a clientes
+            </AppButton>
         </header>
 
         <AppLoading v-if="loading" label="Cargando cliente" />
 
-        <AppAlert v-else-if="formError" variant="danger" :title="formError" class="mb-4" />
-
         <form v-else class="cdh-stack-4" novalidate @submit.prevent="submit">
+            <AppAlert v-if="formError" variant="danger" :title="formError" />
             <!-- Identification -->
             <fieldset class="cdh-card">
                 <legend class="cdh-card__title">Identificación</legend>
@@ -273,11 +276,11 @@ async function submit(): Promise<void> {
                 </div>
             </fieldset>
 
-            <div v-if="canSubmit" class="cdh-stack-4 d-flex gap-2">
+            <div v-if="canSubmit" class="d-flex flex-wrap gap-2 pt-2">
                 <AppButton type="submit" :busy="submitting" icon="bi-check-lg">
                     {{ isEditing ? 'Guardar cambios' : 'Crear cliente' }}
                 </AppButton>
-                <AppButton variant="ghost" @click="router.back()">Cancelar</AppButton>
+                <AppButton variant="secondary" :to="{ name: 'clients' }">Cancelar</AppButton>
             </div>
 
             <AppAlert
@@ -286,5 +289,5 @@ async function submit(): Promise<void> {
                 title="No tiene permiso para crear ni modificar clientes."
             />
         </form>
-    </section>
+    </div>
 </template>

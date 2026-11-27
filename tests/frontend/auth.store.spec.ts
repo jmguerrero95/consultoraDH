@@ -289,6 +289,26 @@ describe('authentication store', () => {
         expect(auth.isAuthenticated).toBe(true);
     });
 
+    it('keeps the signed-in user when the session check answers 429', async () => {
+        mockApi({
+            'sanctum/csrf-cookie': csrfOk,
+            '/api/auth/login': () => jsonResponse({ user: user() }),
+        });
+
+        const auth = useAuthStore();
+        await auth.login('ana@consultora-dh.test', 'Contrasena2026', true);
+
+        mockApi({
+            '/api/auth/me': () =>
+                jsonResponse({ message: 'Demasiados intentos', code: 'too_many_requests' }, 429),
+        });
+
+        await expect(auth.resolveSession(true)).resolves.toBe(true);
+
+        expect(auth.isAuthenticated).toBe(true);
+        expect(auth.user?.email).toBe('ana@consultora-dh.test');
+    });
+
     it('retries a first session resolution that failed transiently instead of caching "guest"', async () => {
         mockApi({
             '/api/auth/me': () => {

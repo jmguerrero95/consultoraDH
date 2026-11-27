@@ -18,12 +18,16 @@ const DESKTOP_UA =
 const DISMISSED_KEY = 'cdh:pwa-banner-dismissed';
 const TEMP_DISMISSED_KEY = 'cdh:pwa-banner-temp-dismissed';
 
+import type { DOMWrapper, VueWrapper, flushPromises as VueFlushPromises, mount as VueMount } from '@vue/test-utils';
+import type { nextTick as VueNextTick } from 'vue';
+import type { Router } from 'vue-router';
+
 interface LoginStack {
-    wrapper: any;
-    router: any;
-    mount: typeof import('@vue/test-utils').mount;
-    flushPromises: typeof import('@vue/test-utils').flushPromises;
-    nextTick: typeof import('vue').nextTick;
+    wrapper: VueWrapper;
+    router: Router;
+    mount: typeof VueMount;
+    flushPromises: typeof VueFlushPromises;
+    nextTick: typeof VueNextTick;
 }
 
 function setUserAgent(userAgent: string, platformName = 'Linux', maxTouchPoints = 0): void {
@@ -119,12 +123,12 @@ async function mountLogin(): Promise<LoginStack> {
     };
 }
 
-function offer(wrapper: any): any {
+function offer(wrapper: VueWrapper): DOMWrapper<Element> {
     return wrapper.find('[data-testid="pwa-install-offer"]');
 }
 
-function buttonByText(wrapper: any, label: string): any {
-    return wrapper.findAll('button').find((button: any) => button.text().includes(label));
+function buttonByText(wrapper: VueWrapper, label: string): DOMWrapper<HTMLButtonElement> | undefined {
+    return wrapper.findAll('button').find((button) => button.text().includes(label));
 }
 
 beforeEach(() => {
@@ -150,7 +154,7 @@ describe('install invitation', () => {
         expect(buttonByText(wrapper, 'Instalar aplicación')).toBeTruthy();
         expect(wrapper.text()).not.toContain('En Android');
 
-        await buttonByText(wrapper, 'Instalar aplicación').trigger('click');
+        await buttonByText(wrapper, 'Instalar aplicación')!.trigger('click');
         await wrapper.vm.$nextTick();
         await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -197,7 +201,7 @@ describe('install invitation', () => {
 
         expect(offer(wrapper).exists()).toBe(true);
 
-        await buttonByText(wrapper, 'Ahora no').trigger('click');
+        await buttonByText(wrapper, 'Ahora no')!.trigger('click');
         await wrapper.vm.$nextTick();
 
         expect(offer(wrapper).exists()).toBe(false);
@@ -210,7 +214,7 @@ describe('install invitation', () => {
 
         expect(offer(wrapper).exists()).toBe(true);
 
-        await buttonByText(wrapper, 'Ahora no').trigger('click');
+        await buttonByText(wrapper, 'Ahora no')!.trigger('click');
         await wrapper.vm.$nextTick();
 
         expect(offer(wrapper).exists()).toBe(false);
@@ -221,7 +225,7 @@ describe('install invitation', () => {
         setUserAgent(ANDROID_UA);
         const first = await mountLogin();
 
-        await buttonByText(first.wrapper, 'Ahora no').trigger('click');
+        await buttonByText(first.wrapper, 'Ahora no')!.trigger('click');
         await first.wrapper.vm.$nextTick();
         expect(offer(first.wrapper).exists()).toBe(false);
 
@@ -248,7 +252,7 @@ describe('install invitation', () => {
         setUserAgent(ANDROID_UA);
         const first = await mountLogin();
 
-        await buttonByText(first.wrapper, 'Ahora no').trigger('click');
+        await buttonByText(first.wrapper, 'Ahora no')!.trigger('click');
         await first.wrapper.vm.$nextTick();
         expect(offer(first.wrapper).exists()).toBe(false);
         first.wrapper.unmount();
@@ -286,7 +290,7 @@ describe('install invitation', () => {
         setUserAgent(ANDROID_UA);
         const { wrapper } = await mountLogin();
 
-        await buttonByText(wrapper, 'Ahora no').trigger('click');
+        await buttonByText(wrapper, 'Ahora no')!.trigger('click');
         await wrapper.vm.$nextTick();
 
         dispatchInstallPrompt('accepted');

@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { RouterLink } from 'vue-router';
 
 import AppAlert from '@/components/ui/AppAlert.vue';
 import AppLoading from '@/components/ui/AppLoading.vue';
-import { pesos } from '@/composables/useFormatters';
+import { pesosConSimbolo } from '@/composables/useFormatters';
 import { a05 } from '@/services/a05';
 import { ApiError } from '@/services/http';
 
@@ -25,6 +25,9 @@ const cuenta = ref<{ summary?: { outstanding_balance_cop?: number; overdue_balan
 const cargando = ref(true);
 const errorMessage = ref<string | null>(null);
 
+const outstandingCop = computed(() => cuenta.value?.summary?.outstanding_balance_cop ?? 0);
+const overdueCop = computed(() => cuenta.value?.summary?.overdue_balance_cop ?? 0);
+
 onMounted(async () => {
     try {
         const [resumen, financiero] = await Promise.all([
@@ -43,59 +46,112 @@ onMounted(async () => {
 </script>
 
 <template>
-    <div>
-        <h1 class="h4 mb-3">Hola</h1>
+    <div class="cdh-stack-4">
+        <div class="cdh-page-header mb-0">
+            <div>
+                <h1 class="cdh-page-header__title">
+                    {{ home?.client_name ? `Hola, ${home.client_name}` : 'Hola' }}
+                </h1>
+                <p class="cdh-page-header__subtitle">
+                    Consulte su estado de cuenta, documentos disponibles y solicitudes de soporte.
+                </p>
+            </div>
+        </div>
 
-        <AppAlert v-if="errorMessage" variant="danger" :message="errorMessage" class="mb-3" />
-        <AppLoading v-if="cargando" />
+        <AppAlert v-if="errorMessage" variant="danger" :message="errorMessage" />
+        <AppLoading v-if="cargando" label="Cargando su resumen..." />
 
         <template v-else-if="home">
-            <div class="row g-3">
-                <div class="col-12 col-md-6 col-lg-4">
-                    <div class="card h-100">
-                        <div class="card-body">
-                            <h2 class="h6 text-body-secondary">Sus datos</h2>
-                            <p class="fs-5 mb-0">{{ home.client_name }}</p>
-                            <RouterLink to="/portal/perfil" class="small">Ver o actualizar mi perfil</RouterLink>
-                        </div>
-                    </div>
+            <section aria-label="Accesos rápidos">
+                <div class="cdh-quick-actions">
+                    <RouterLink to="/portal/cuenta" class="cdh-quick-action">
+                        <span class="cdh-quick-action__icon"><i class="bi bi-wallet2" aria-hidden="true" /></span>
+                        <span class="cdh-quick-action__text">
+                            <strong>Mi estado de cuenta</strong>
+                            <small>Obligaciones y pagos</small>
+                        </span>
+                    </RouterLink>
+                    <RouterLink to="/portal/documentos" class="cdh-quick-action">
+                        <span class="cdh-quick-action__icon"><i class="bi bi-folder2-open" aria-hidden="true" /></span>
+                        <span class="cdh-quick-action__text">
+                            <strong>Mis documentos</strong>
+                            <small>{{ home.visible_documents }} disponibles</small>
+                        </span>
+                    </RouterLink>
+                    <RouterLink to="/portal/soporte" class="cdh-quick-action">
+                        <span class="cdh-quick-action__icon"><i class="bi bi-headset" aria-hidden="true" /></span>
+                        <span class="cdh-quick-action__text">
+                            <strong>Soporte</strong>
+                            <small>Conversaciones con el equipo</small>
+                        </span>
+                    </RouterLink>
+                    <RouterLink to="/portal/perfil" class="cdh-quick-action">
+                        <span class="cdh-quick-action__icon"><i class="bi bi-person-circle" aria-hidden="true" /></span>
+                        <span class="cdh-quick-action__text">
+                            <strong>Mi perfil</strong>
+                            <small>Ver o actualizar mis datos</small>
+                        </span>
+                    </RouterLink>
                 </div>
+            </section>
 
-                <div class="col-12 col-md-6 col-lg-4">
-                    <div class="card h-100">
-                        <div class="card-body">
-                            <h2 class="h6 text-body-secondary">Estado de cuenta</h2>
-                            <p class="mb-1">
-                                Saldo pendiente:
-                                <strong>{{ pesos(cuenta?.summary?.outstanding_balance_cop ?? 0) }}</strong>
-                            </p>
-                            <p class="mb-0">
-                                Saldo vencido:
-                                <strong>{{ pesos(cuenta?.summary?.overdue_balance_cop ?? 0) }}</strong>
-                            </p>
-                            <RouterLink to="/portal/cuenta" class="small">Ver detalle</RouterLink>
-                        </div>
+            <section class="cdh-grid-stats" aria-label="Resumen principal">
+                <article class="cdh-stat">
+                    <div class="cdh-stat__head">
+                        <span class="cdh-stat__label">Saldo pendiente</span>
+                        <span class="cdh-stat__icon"><i class="bi bi-receipt" aria-hidden="true" /></span>
                     </div>
-                </div>
+                    <p class="cdh-stat__value cdh-num">{{ pesosConSimbolo(outstandingCop) }}</p>
+                    <RouterLink to="/portal/cuenta" class="cdh-stat__hint">Ver detalle de cuenta</RouterLink>
+                </article>
 
-                <div class="col-12 col-lg-4">
-                    <div class="card h-100">
-                        <div class="card-body">
-                            <h2 class="h6 text-body-secondary">Pendientes</h2>
-                            <p class="mb-1">
-                                Solicitudes de documentos: <strong>{{ home.pending_document_requests }}</strong>
-                            </p>
-                            <p class="mb-1">
-                                Documentos disponibles: <strong>{{ home.visible_documents }}</strong>
-                            </p>
-                            <p class="mb-0">
-                                Solicitudes de actualización de perfil:
-                                <strong>{{ home.open_update_requests }}</strong>
-                            </p>
-                        </div>
+                <article class="cdh-stat">
+                    <div class="cdh-stat__head">
+                        <span class="cdh-stat__label">Saldo vencido</span>
+                        <span
+                            class="cdh-stat__icon"
+                            :class="overdueCop > 0 ? 'cdh-stat__icon--danger' : 'cdh-stat__icon--success'"
+                        >
+                            <i
+                                class="bi"
+                                :class="overdueCop > 0 ? 'bi-exclamation-triangle' : 'bi-check-circle'"
+                                aria-hidden="true"
+                            />
+                        </span>
                     </div>
-                </div>
-            </div>
+                    <p class="cdh-stat__value cdh-num" :class="overdueCop > 0 ? 'cdh-danger' : 'cdh-success'">
+                        {{ pesosConSimbolo(overdueCop) }}
+                    </p>
+                    <span class="cdh-stat__hint">{{ overdueCop > 0 ? 'Requiere atención' : 'Al día' }}</span>
+                </article>
+
+                <article class="cdh-stat">
+                    <div class="cdh-stat__head">
+                        <span class="cdh-stat__label">Documentos disponibles</span>
+                        <span class="cdh-stat__icon"><i class="bi bi-file-earmark-check" aria-hidden="true" /></span>
+                    </div>
+                    <p class="cdh-stat__value cdh-num">{{ home.visible_documents }}</p>
+                    <RouterLink to="/portal/documentos" class="cdh-stat__hint">Ir a documentos</RouterLink>
+                </article>
+
+                <article class="cdh-stat">
+                    <div class="cdh-stat__head">
+                        <span class="cdh-stat__label">Solicitudes pendientes</span>
+                        <span
+                            class="cdh-stat__icon"
+                            :class="home.pending_document_requests + home.open_update_requests > 0 ? 'cdh-stat__icon--warning' : ''"
+                        >
+                            <i class="bi bi-inbox" aria-hidden="true" />
+                        </span>
+                    </div>
+                    <p class="cdh-stat__value cdh-num">
+                        {{ home.pending_document_requests + home.open_update_requests }}
+                    </p>
+                    <span class="cdh-stat__hint">
+                        {{ home.pending_document_requests }} de documentos · {{ home.open_update_requests }} de perfil
+                    </span>
+                </article>
+            </section>
         </template>
     </div>
 </template>

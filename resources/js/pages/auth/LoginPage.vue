@@ -94,7 +94,7 @@ async function installPWA(): Promise<void> {
 
                 <p class="cdh-auth__aside-text">
                     Consultora DH centraliza la información de clientes, empresas,
-                    Affiliaciones y pagos en un solo lugar, con la trazabilidad que
+                    afiliaciones y pagos en un solo lugar, con la trazabilidad que
                     exige el trabajo diario.
                 </p>
 
@@ -126,111 +126,117 @@ async function installPWA(): Promise<void> {
         <!-- Sign in form. -->
         <main class="cdh-auth__panel">
             <div class="cdh-auth__form">
-                <AppWordmark class="d-md-none mb-4" />
+                <div class="cdh-auth__card">
+                    <div class="cdh-auth__brand-banner d-lg-none">
+                        <AppWordmark light />
+                    </div>
 
-                <h1 class="cdh-auth__title">Iniciar sesión</h1>
-                <p class="cdh-auth__subtitle">
-                    Ingrese con sus credenciales institucionales para continuar.
-                </p>
+                    <div class="cdh-auth__card-body">
+                        <h1 class="cdh-auth__title">Iniciar sesión</h1>
+                        <p class="cdh-auth__subtitle">
+                            Ingrese con sus credenciales institucionales para continuar.
+                        </p>
 
-                <AppAlert v-if="formError" variant="danger" class="mb-3">
-                    {{ formError }}
-                </AppAlert>
+                        <AppAlert v-if="formError" variant="danger" class="mb-3">
+                            {{ formError }}
+                        </AppAlert>
 
-                <form novalidate @submit.prevent="submit">
-                    <div class="cdh-stack-4">
-                        <AppFormField
-                            v-model="email"
-                            name="email"
-                            label="Correo electrónico"
-                            type="email"
-                            inputmode="email"
-                            autocomplete="username"
-                            placeholder="nombre@consultora-dh.local"
-                            required
-                            :disabled="auth.signingIn"
-                            :error="fieldError('email')"
-                        />
+                        <form novalidate @submit.prevent="submit">
+                            <div class="cdh-stack-4">
+                                <AppFormField
+                                    v-model="email"
+                                    name="email"
+                                    label="Correo electrónico"
+                                    type="email"
+                                    inputmode="email"
+                                    autocomplete="username"
+                                    placeholder="nombre@consultoradh.com"
+                                    required
+                                    :disabled="auth.signingIn"
+                                    :error="fieldError('email')"
+                                />
 
-                        <div>
-                            <AppPasswordField
-                                v-model="password"
-                                v-model:visible="passwordVisible"
-                                name="password"
-                                label="Contraseña"
-                                autocomplete="current-password"
-                                placeholder="Su contraseña"
-                                required
-                                :disabled="auth.signingIn"
-                                :error="fieldError('password')"
-                            />
-
-                            <div class="d-flex justify-content-between align-items-center mt-2">
-                                <div class="form-check">
-                                    <input
-                                        id="remember"
-                                        v-model="remember"
-                                        class="form-check-input"
-                                        type="checkbox"
+                                <div>
+                                    <AppPasswordField
+                                        v-model="password"
+                                        v-model:visible="passwordVisible"
+                                        name="password"
+                                        label="Contraseña"
+                                        autocomplete="current-password"
+                                        placeholder="Su contraseña"
+                                        required
                                         :disabled="auth.signingIn"
+                                        :error="fieldError('password')"
                                     />
-                                    <label class="form-check-label cdh-text-sm" for="remember">
-                                        Recordar esta sesión
-                                    </label>
+
+                                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-2">
+                                        <div class="form-check mb-0">
+                                            <input
+                                                id="remember"
+                                                v-model="remember"
+                                                class="form-check-input"
+                                                type="checkbox"
+                                                :disabled="auth.signingIn"
+                                            />
+                                            <label class="form-check-label cdh-text-sm" for="remember">
+                                                Recordar esta sesión
+                                            </label>
+                                        </div>
+
+                                        <RouterLink to="/forgot-password" class="cdh-text-sm">
+                                            ¿Olvidó su contraseña?
+                                        </RouterLink>
+                                    </div>
                                 </div>
 
-                                <RouterLink to="/forgot-password" class="cdh-text-sm">
-                                    ¿Olvidó su contraseña?
-                                </RouterLink>
-                            </div>
-                        </div>
-
-                        <AppButton
-                            type="submit"
-                            block
-                            :busy="auth.signingIn"
-                        >
-                            Ingresar
-                        </AppButton>
-
-                        <!-- Single install invitation: native button when the event exists, manual instructions otherwise. The whole block disappears when dismissed. -->
-                        <div v-if="showInstallOffer" class="cdh-install-offer mt-3" data-testid="pwa-install-offer">
-                            <div class="d-flex flex-wrap align-items-center gap-2">
-                                <template v-if="canUseNativePrompt">
-                                    <AppButton
-                                        type="button"
-                                        @click="installPWA"
-                                        variant="ghost"
-                                        size="sm"
-                                    >
-                                        Instalar aplicación
-                                    </AppButton>
-                                    <span class="cdh-text-xs cdh-text-muted">
-                                        Acceso rápido como aplicación y pantalla completa
-                                    </span>
-                                </template>
-                                <template v-else>
-                                    <span v-if="platform === 'android'" class="cdh-text-xs cdh-text-muted">
-                                        En Android, pulse el menú de Chrome y seleccione «Instalar aplicación» para añadir Consultora DH a la pantalla de inicio.
-                                    </span>
-                                    <span v-else-if="platform === 'ios'" class="cdh-text-xs cdh-text-muted">
-                                        En iOS, pulse Compartir y elija «Añadir a pantalla de inicio».
-                                    </span>
-                                    <span v-else class="cdh-text-xs cdh-text-muted">
-                                        Puede instalar Consultora DH desde el menú de su navegador. Consulte su ayuda si no encuentra la opción.
-                                    </span>
-                                </template>
-                                <button
-                                    @click="dismissBannerTemp"
-                                    type="button"
-                                    class="cdh-text-link cdh-text-xs cdh-text-muted"
+                                <AppButton
+                                    type="submit"
+                                    block
+                                    :busy="auth.signingIn"
                                 >
-                                    Ahora no
-                                </button>
+                                    Ingresar
+                                </AppButton>
+
+                                <!-- Single install invitation: native button when the event exists, manual instructions otherwise. The whole block disappears when dismissed. -->
+                                <div v-if="showInstallOffer" class="cdh-install-offer" data-testid="pwa-install-offer">
+                                    <div class="d-flex flex-wrap align-items-center gap-2">
+                                        <template v-if="canUseNativePrompt">
+                                            <AppButton
+                                                type="button"
+                                                @click="installPWA"
+                                                variant="ghost"
+                                                size="sm"
+                                            >
+                                                Instalar aplicación
+                                            </AppButton>
+                                            <span class="cdh-text-xs cdh-text-muted">
+                                                Acceso rápido como aplicación y pantalla completa
+                                            </span>
+                                        </template>
+                                        <template v-else>
+                                            <span v-if="platform === 'android'" class="cdh-text-xs cdh-text-muted">
+                                                En Android, pulse el menú de Chrome y seleccione «Instalar aplicación» para añadir Consultora DH a la pantalla de inicio.
+                                            </span>
+                                            <span v-else-if="platform === 'ios'" class="cdh-text-xs cdh-text-muted">
+                                                En iOS, pulse Compartir y elija «Añadir a pantalla de inicio».
+                                            </span>
+                                            <span v-else class="cdh-text-xs cdh-text-muted">
+                                                Puede instalar Consultora DH desde el menú de su navegador. Consulte su ayuda si no encuentra la opción.
+                                            </span>
+                                        </template>
+                                        <button
+                                            @click="dismissBannerTemp"
+                                            type="button"
+                                            class="cdh-text-link cdh-text-xs cdh-text-muted"
+                                        >
+                                            Ahora no
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
-                        </div>
+                        </form>
                     </div>
-                </form>
+                </div>
 
                 <p class="cdh-auth__footer">
                     El acceso está restringido a personal autorizado.

@@ -249,7 +249,7 @@ final class AiAssistantRuntimeTest extends TestCase
 
         $this->actingAs($this->user)
             ->postJson("/api/ai/action-proposals/{$proposal->id}/confirm")
-            ->assertStatus(500);
+            ->assertStatus(422);
 
         $this->assertSame(0, $this->myTasks()->count(), 'Authorization is re-checked at confirmation.');
     }

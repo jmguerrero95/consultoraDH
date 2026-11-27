@@ -94,42 +94,54 @@ class MarkConversationRead
                     $q->where('sender_kind', 'staff')
                         ->where('client_visible', true);
                 })
-                ->whereHas('readStates', function ($q) use ($user) {
-                    $q->where('user_id', $user->id)
-                        ->where(function ($sub) {
-                            $sub->whereNull('last_read_message_id')
-                                ->orWhereHas('conversation.messages', function ($msg) {
-                                    $msg->where('id', '>', $msg->getModel()->getConnection()->raw('support_read_states.last_read_message_id'))
-                                        ->where('client_visible', true)
-                                        ->where('sender_kind', 'staff');
-                                });
-                        });
-                }, '>', 0)
+                ->where(function ($unreadQuery) use ($user) {
+                    $unreadQuery->whereDoesntHave('readStates', function ($q) use ($user) {
+                        $q->where('user_id', $user->id);
+                    })->orWhereHas('readStates', function ($q) use ($user) {
+                        $q->where('user_id', $user->id)
+                            ->where(function ($sub) {
+                                $sub->whereNull('last_read_message_id')
+                                    ->orWhereHas('conversation.messages', function ($msg) {
+                                        $msg->where('id', '>', $msg->getModel()->getConnection()->raw('support_read_states.last_read_message_id'))
+                                            ->where('client_visible', true)
+                                            ->where('sender_kind', 'staff');
+                                    });
+                            });
+                    });
+                })
                 ->count();
         }
 
         $query = SupportConversation::query()
-            ->whereHas('queue', function ($q) use ($user) {
-                if (! $user->hasPermissionTo('support.view_all')) {
+            ->where(function ($scope) use ($user) {
+                if ($user->hasPermissionTo('support.view_all')) {
+                    return;
+                }
+
+                $scope->whereHas('queue', function ($q) use ($user) {
                     $q->whereHas('members', function ($mq) use ($user) {
                         $mq->where('user_id', $user->id);
                     });
-                }
+                })->orWhere('assigned_to_user_id', $user->id);
             })
             ->where('status', '!=', 'closed')
             ->whereHas('messages', function ($q) {
                 $q->where('client_visible', true);
             })
-            ->whereHas('readStates', function ($q) use ($user) {
-                $q->where('user_id', $user->id)
-                    ->where(function ($sub) {
-                        $sub->whereNull('last_read_message_id')
-                            ->orWhereHas('conversation.messages', function ($msg) {
-                                $msg->where('id', '>', $msg->getModel()->getConnection()->raw('support_read_states.last_read_message_id'))
-                                    ->where('client_visible', true);
-                            });
-                    });
-            }, '>', 0);
+            ->where(function ($unreadQuery) use ($user) {
+                $unreadQuery->whereDoesntHave('readStates', function ($q) use ($user) {
+                    $q->where('user_id', $user->id);
+                })->orWhereHas('readStates', function ($q) use ($user) {
+                    $q->where('user_id', $user->id)
+                        ->where(function ($sub) {
+                            $sub->whereNull('last_read_message_id')
+                                ->orWhereHas('conversation.messages', function ($msg) {
+                                    $msg->where('id', '>', $msg->getModel()->getConnection()->raw('support_read_states.last_read_message_id'))
+                                        ->where('client_visible', true);
+                                });
+                        });
+                });
+            });
 
         return $query->count();
     }

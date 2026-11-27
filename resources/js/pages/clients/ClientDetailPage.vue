@@ -10,7 +10,7 @@ import AppFormField from '@/components/ui/AppFormField.vue';
 import AppLoading from '@/components/ui/AppLoading.vue';
 import AppModal from '@/components/ui/AppModal.vue';
 import { useDebouncedRef } from '@/composables/useDebouncedRef';
-import { fecha, pesos } from '@/composables/useFormatters';
+import { fecha, hoy, pesos } from '@/composables/useFormatters';
 import { businessApi } from '@/services/api';
 import { ApiError } from '@/services/http';
 import { useAuthStore } from '@/stores/auth';
@@ -59,6 +59,7 @@ const canChangeStatus = computed(() => auth.can('clients.change_status'));
 const canManageRelationships = computed(() => auth.can('relationships.manage'));
 const canManageAffiliations = computed(() => auth.can('affiliations.manage'));
 const canSeeAffiliations = computed(() => auth.can('affiliations.view'));
+const canSeeSamuel = computed(() => auth.can('samuel.view'));
 
 const TABS = [
     { id: 'resumen', label: 'Resumen' },
@@ -257,6 +258,7 @@ async function load(): Promise<void> {
 }
 
 onMounted(load);
+watch(id, () => void load());
 
 // --- Identifying an unnamed affiliation ---------------------------------------
 
@@ -315,14 +317,14 @@ async function resolveObservation(): Promise<void> {
 // --- Status ------------------------------------------------------------------
 
 const statusOpen = ref(false);
-const statusEffectiveDate = ref(new Date().toISOString().slice(0, 10));
+const statusEffectiveDate = ref(hoy());
 const statusChoice = ref<'block' | 'close'>('block');
 const statusConflict = ref<ConflictPayload | null>(null);
 
 function requestStatusChange(to: 'active' | 'inactive'): void {
     statusConflict.value = null;
     statusChoice.value = 'block';
-    statusEffectiveDate.value = new Date().toISOString().slice(0, 10);
+    statusEffectiveDate.value = hoy();
 
     if (to === 'active') {
         void applyStatus('active', 'block');
@@ -385,7 +387,7 @@ const linkOpen = ref(false);
 const linkConflict = ref<ConflictPayload | null>(null);
 const linkForm = reactive({
     company_id: '',
-    started_on: new Date().toISOString().slice(0, 10),
+    started_on: hoy(),
     job_title: '',
     notes: '',
     resolution: 'only_if_none',
@@ -419,7 +421,7 @@ function openCompanySearch(): void {
 
 function openLink(): void {
     linkForm.company_id = '';
-    linkForm.started_on = new Date().toISOString().slice(0, 10);
+    linkForm.started_on = hoy();
     linkForm.job_title = '';
     linkForm.notes = '';
     linkForm.resolution = 'only_if_none';
@@ -499,12 +501,12 @@ async function applyResolution(option: ResolutionOption): Promise<void> {
 }
 
 const closeTarget = ref<Assignment | null>(null);
-const closeDate = ref(new Date().toISOString().slice(0, 10));
+const closeDate = ref(hoy());
 const closeReason = ref('');
 
 function openClose(assignment: Assignment): void {
     closeTarget.value = assignment;
-    closeDate.value = new Date().toISOString().slice(0, 10);
+    closeDate.value = hoy();
     closeReason.value = '';
 }
 
@@ -535,14 +537,14 @@ async function confirmClose(): Promise<void> {
 const transferTarget = ref<Assignment | null>(null);
 const transferForm = reactive({
     to_company_id: '',
-    effective_on: new Date().toISOString().slice(0, 10),
+    effective_on: hoy(),
     job_title: '',
 });
 
 function openTransfer(assignment: Assignment): void {
     transferTarget.value = assignment;
     transferForm.to_company_id = '';
-    transferForm.effective_on = new Date().toISOString().slice(0, 10);
+    transferForm.effective_on = hoy();
     transferForm.job_title = assignment.job_title ?? '';
     openCompanySearch();
 
@@ -606,11 +608,11 @@ const affiliationConflict = ref<ConflictPayload | null>(null);
 const affiliationForm = reactive({
     social_security_entity_id: '',
     type: 'EPS' as SocialSecurityType,
-    started_on: new Date().toISOString().slice(0, 10),
+    started_on: hoy(),
     arl_risk_class: '',
     notes: '',
     replace_current: false,
-    effective_date: new Date().toISOString().slice(0, 10),
+    effective_date: hoy(),
 });
 
 async function loadEntities(): Promise<void> {
@@ -630,11 +632,11 @@ async function loadEntities(): Promise<void> {
 function openAffiliation(): void {
     affiliationForm.social_security_entity_id = '';
     affiliationForm.type = 'EPS';
-    affiliationForm.started_on = new Date().toISOString().slice(0, 10);
+    affiliationForm.started_on = hoy();
     affiliationForm.arl_risk_class = '';
     affiliationForm.notes = '';
     affiliationForm.replace_current = false;
-    affiliationForm.effective_date = new Date().toISOString().slice(0, 10);
+    affiliationForm.effective_date = hoy();
     affiliationConflict.value = null;
 
     affiliationOpen.value = true;
@@ -695,11 +697,11 @@ async function applyAffiliationChoice(option: ResolutionOption): Promise<void> {
 }
 
 const closeAffiliationTarget = ref<Affiliation | null>(null);
-const closeAffiliationDate = ref(new Date().toISOString().slice(0, 10));
+const closeAffiliationDate = ref(hoy());
 
 function openCloseAffiliation(affiliation: Affiliation): void {
     closeAffiliationTarget.value = affiliation;
-    closeAffiliationDate.value = new Date().toISOString().slice(0, 10);
+    closeAffiliationDate.value = hoy();
 }
 
 async function confirmCloseAffiliation(): Promise<void> {
@@ -856,16 +858,29 @@ const historyCompanies = computed<Assignment[]>(() => payload.value?.companies.h
                     </p>
                 </div>
 
-                <div class="d-flex gap-2">
+                <div class="d-flex flex-wrap gap-2">
+                    <AppButton
+                        v-if="canSeeSamuel"
+                        variant="secondary"
+                        icon="bi-diagram-3"
+                        :to="{
+                            name: 'samuel',
+                            query: {
+                                doc: payload.client.document_number,
+                                type: payload.client.document_type,
+                            },
+                        }"
+                    >
+                        Samuel 360°
+                    </AppButton>
                     <AppButton
                         v-if="canUpdate"
                         variant="secondary"
                         icon="bi-pencil"
                         :to="{ name: 'clients.edit', params: { id } }"
-                        >
-Editar
-</AppButton
                     >
+                        Editar
+                    </AppButton>
                     <AppButton
                         v-if="canChangeStatus"
                         :variant="payload.client.status === 'active' ? 'secondary' : 'primary'"
@@ -1017,21 +1032,19 @@ Editar
                             </li>
                         </ul>
                     </div>
-
-                    <!--
-                        A05-R1 §3: proposals the client made about their own data. It lives
-                        in Resumen because a proposal is about one client, and a separate
-                        screen would make a reviewer open two pages to answer one question.
-
-                        Inside this panel rather than after it: it used to sit outside every
-                        tab, so the same list rendered under Cuenta, Empresas, Afiliaciones
-                        and Historial at once, and switching tabs appeared to change nothing.
-                    -->
-                    <ClientUpdateRequestsPanel
-                        v-if="payload.client"
-                        :client-id="payload.client.id"
-                    />
                 </article>
+
+                <!--
+                    A05-R1 §3: proposals the client made about their own data. Lives inside
+                    Resumen (and OUTSIDE the warnings card) so staff can review requests even
+                    when the client has zero data-quality warnings.
+                -->
+                <ClientUpdateRequestsPanel
+                    v-if="payload.client && auth.can('client_update_requests.view')"
+                    :client-id="payload.client.id"
+                    class="mt-3"
+                    @approved="load"
+                />
             </div>
 
             <!--

@@ -52,7 +52,7 @@ const notice = ref<string | null>(null);
 
 let requestId = 0;
 
-async function load(): Promise<void> {
+async function load(targetId: number = Number(props.id)): Promise<void> {
     const current = ++requestId;
 
     loading.value = true;
@@ -60,8 +60,8 @@ async function load(): Promise<void> {
 
     try {
         const [periodPayload, obligationsPayload] = await Promise.all([
-            businessApi.periods.show(Number(props.id)),
-            businessApi.periods.obligations(Number(props.id), {
+            businessApi.periods.show(targetId),
+            businessApi.periods.obligations(targetId, {
                 page: page.value,
                 per_page: perPage.value,
             }),
@@ -91,7 +91,10 @@ async function load(): Promise<void> {
 }
 
 onMounted(() => void load());
-onBeforeRouteUpdate(() => void load());
+onBeforeRouteUpdate((to) => {
+    page.value = 1;
+    void load(Number(to.params.id));
+});
 
 watch([page, perPage], () => void load());
 
@@ -482,6 +485,14 @@ const rangeLabel = computed(() => {
             @confirm="submitAdjustment"
             @cancel="adjustTarget = null"
         >
+            <p v-if="adjustTarget" class="cdh-alert cdh-alert--info mb-3">
+                <span>
+                    <strong>{{ adjustTarget.client_name }}</strong>
+                    <template v-if="adjustTarget.company_name"> · {{ adjustTarget.company_name }}</template>
+                    — Total actual: <strong>${{ pesos(adjustTarget.effective_amount_cop) }}</strong>
+                </span>
+            </p>
+
             <p class="cdh-form-hint">
                 El valor generado no se modifica. Se registra una diferencia con su motivo, y
                 el total pasa a ser el valor base más esta diferencia.
@@ -489,7 +500,7 @@ const rangeLabel = computed(() => {
 
             <div class="mb-3">
                 <label class="cdh-form-label" for="adjust-type">Tipo</label>
-                <select id="adjust-type" v-model="adjustType" class="form-control">
+                <select id="adjust-type" v-model="adjustType" class="form-select">
                     <option v-for="type in ADJUSTMENT_TYPES" :key="type.value" :value="type.value">
                         {{ type.label }}
                     </option>
@@ -503,11 +514,11 @@ const rangeLabel = computed(() => {
                     v-model="adjustAmount"
                     class="form-control"
                     type="text"
-                    inputmode="numeric"
-                    placeholder="50000"
+                    :inputmode="adjustType === 'correction' ? 'text' : 'numeric'"
+                    :placeholder="adjustType === 'correction' ? '-50000 o 50000' : '50000'"
                 />
                 <p class="cdh-form-hint">
-                    Un número entero, sin decimales. El descuento se guarda en negativo.
+                    Un número entero, sin decimales. Descuentos y créditos se aplican en negativo; en corrección puede escribir signo «-» si resta.
                 </p>
             </div>
 
@@ -537,8 +548,8 @@ const rangeLabel = computed(() => {
         <AppModal
             :open="adjustmentsFor !== null"
             title="Ajustes de la obligación"
-            confirm-label="Cerrar"
-            @confirm="adjustmentsFor = null"
+            cancel-label="Cerrar"
+            hide-confirm
             @cancel="adjustmentsFor = null"
             wide
         >
@@ -639,7 +650,8 @@ const rangeLabel = computed(() => {
             @cancel="reversalTarget = null"
         >
             <p>
-                Se registra un ajuste nuevo de {{ pesos(reversalTarget?.delta_cop) }} que
+                Se registra un ajuste nuevo de
+                <strong>${{ pesos(reversalTarget ? -reversalTarget.delta_cop : null) }}</strong> que
                 cancela el anterior. Ni el ajuste original ni este se borran: los dos quedan
                 en la historia, que es lo que permite entender qué pasó.
             </p>

@@ -6,9 +6,11 @@ import AppButton from '@/components/ui/AppButton.vue';
 import SafeMarkdown from '@/components/ui/SafeMarkdown.vue';
 import ArtifactCard from '@/components/assistant/ArtifactCard.vue';
 import MicButton from '@/components/assistant/MicButton.vue';
+import { useAiProgress } from '@/composables/useAiProgress';
 import { useVoice } from '@/composables/useVoice';
 import { ai, groupArtifactsByMessage, groupProposalsByMessage, newClientTurnId } from '@/services/ai';
 import { useAuthStore } from '@/stores/auth';
+import { humanizeToolName, proposalEntries } from '@/utils/aiLabels';
 import { readDraft, writeDraft } from '@/utils/drafts';
 
 import type { AiArtifact, AiProposal, AiStatusPayload, AiToolResult } from '@/services/ai';
@@ -563,10 +565,11 @@ async function send(retry?: ChatMessage): Promise<void> {
         );
 
         const turnArtifacts = turn.artifacts ?? [];
+        const hasReply = Boolean(turn.reply && turn.reply.trim() !== '');
 
         // Only append when the server actually produced text: an empty bubble is
         // the failure this widget must not pretend is an answer.
-        if (turn.reply && turn.reply.trim() !== '') {
+        if (hasReply) {
             messages.value = [
                 ...messages.value,
                 {
@@ -584,18 +587,20 @@ async function send(retry?: ChatMessage): Promise<void> {
         } else if (turn.proposals.length === 0 && turnArtifacts.length === 0) {
             markLastUserFailed('El asistente no devolvió una respuesta. Intente reformular la pregunta.', clientTurnId);
             error.value = 'El asistente no devolvió una respuesta. Intente reformular la pregunta.';
-        } else if (turn.proposals.length > 0) {
-            // Proposal-only turn: attach proposals to the last user message so they
-            // sit inline with the question that asked for them.
+        } else if (turnArtifacts.length > 0) {
+            // No prose to sit beside (e.g. proposal/artifact-only turn): the files go to the
+            // secondary section rather than pretend an answer produced them.
+            mergeArtifacts(turnArtifacts);
+        }
+
+        // Attach proposals to the exact user turn (by clientTurnId) independently of
+        // whether the assistant also returned textual prose in the same turn.
+        if (turn.proposals.length > 0) {
             messages.value = messages.value.map((message) =>
-                message.role === 'user' && !message.failed && message.content === question
+                message.role === 'user' && message.clientTurnId === clientTurnId
                     ? { ...message, proposals: turn.proposals }
                     : message,
             );
-        } else if (turnArtifacts.length > 0) {
-            // No prose to sit beside (a proposal-only turn): the files go to the
-            // secondary section rather than pretend an answer produced them.
-            mergeArtifacts(turnArtifacts);
         }
 
         scrollToEnd();
@@ -844,6 +849,15 @@ function conversationIdFromError(e: unknown): number | null {
     return typeof id === 'number' && Number.isInteger(id) && id > 0 ? id : null;
 }
 
+const progress = useAiProgress();
+
+watch(sending, (isSending) => {
+    if (isSending) {
+        progress.reset();
+        void progress.subscribe();
+    }
+});
+
 function scrollToEnd(): void {
     void nextTick(() => {
         if (scroller.value) {
@@ -881,12 +895,20 @@ function onKeydown(event: KeyboardEvent): void {
     close();
 }
 
+function conversationStorageKey(): string {
+    return `${STORAGE_CONVERSATION}.${draftOwnerId() ?? 'anon'}`;
+}
+
 function persistConversation(): void {
     try {
+        const key = conversationStorageKey();
+        // Drop any legacy unscoped pointer so another account never inherits it.
+        window.localStorage.removeItem(STORAGE_CONVERSATION);
+
         if (conversationId.value === null) {
-            window.localStorage.removeItem(STORAGE_CONVERSATION);
+            window.localStorage.removeItem(key);
         } else {
-            window.localStorage.setItem(STORAGE_CONVERSATION, String(conversationId.value));
+            window.localStorage.setItem(key, String(conversationId.value));
         }
     } catch {
         // Storage can be unavailable (private mode, policy). The panel still
@@ -905,7 +927,8 @@ function persistOpen(): void {
 
 function storedConversation(): number | null {
     try {
-        const raw = window.localStorage.getItem(STORAGE_CONVERSATION);
+        const raw = window.localStorage.getItem(conversationStorageKey())
+            ?? window.localStorage.getItem(STORAGE_CONVERSATION);
         const value = raw === null ? Number.NaN : Number(raw);
 
         return Number.isInteger(value) && value > 0 ? value : null;
@@ -913,6 +936,21 @@ function storedConversation(): number | null {
         return null;
     }
 }
+
+watch(
+    () => auth.user?.id ?? null,
+    (nextId, prevId) => {
+        if (prevId !== undefined && nextId !== prevId) {
+            conversationId.value = null;
+            messages.value = [];
+            proposals.value = [];
+            artifacts.value = [];
+            attachments.value = [];
+            draft.value = '';
+            restored = false;
+        }
+    },
+);
 
 onMounted(() => {
     // The keydown listener is cheap and does not depend on permissions.
@@ -1070,8 +1108,15 @@ watch(
                         <i class="bi bi-arrow-clockwise" aria-hidden="true" /> Reintentar
                     </button>
                     <div v-if="message.tools && message.tools.length" class="cdh-assistant__tools">
-                        <span class="cdh-assistant__tools-title">Datos consultados:</span>
-                        <span v-for="tool in message.tools" :key="tool.tool" class="cdh-assistant__tool-chip">{{ tool.tool }}</span>
+                        <span class="cdh-assistant__tools-title">Consultó:</span>
+                        <span
+                            v-for="tool in message.tools"
+                            :key="tool.tool"
+                            class="cdh-assistant__tool-chip"
+                            :title="tool.tool"
+                        >
+                            {{ humanizeToolName(tool.tool) }}
+                        </span>
                     </div>
                     <div
                         v-if="message.role === 'assistant' && message.artifacts && message.artifacts.length"
@@ -1090,10 +1135,19 @@ watch(
                             class="cdh-assistant__proposal cdh-assistant__proposal--inline"
                         >
                             <p class="cdh-assistant__proposal-title">
-                                <i class="bi bi-shield-exclamation" aria-hidden="true" />
-                                Acción propuesta: {{ proposal.tool }}
+                                <i class="bi bi-shield-check" aria-hidden="true" />
+                                {{ humanizeToolName(proposal.tool) }}
                             </p>
-                            <p class="cdh-assistant__proposal-args">{{ describeArguments(proposal.arguments) }}</p>
+                            <ul v-if="proposalEntries(proposal.arguments).length" class="cdh-assistant__proposal-list">
+                                <li v-for="entry in proposalEntries(proposal.arguments)" :key="entry.key">
+                                    <strong>{{ entry.label }}:</strong> {{ entry.value }}
+                                </li>
+                            </ul>
+                            <p v-else class="cdh-assistant__proposal-args">{{ describeArguments(proposal.arguments) }}</p>
+                            <details class="cdh-assistant__proposal-tech">
+                                <summary>Ver detalle técnico</summary>
+                                <code>{{ proposal.tool }}</code>
+                            </details>
                             <p class="cdh-assistant__proposal-note">No se ha cambiado nada. Confirme para aplicarlo.</p>
                             <div class="cdh-assistant__proposal-actions">
                                 <AppButton variant="primary" size="sm" @click="confirmProposal(proposal.id)">
@@ -1116,8 +1170,8 @@ watch(
                         class="cdh-assistant__proposal"
                     >
                         <p class="cdh-assistant__proposal-title">
-                            <i class="bi bi-shield-exclamation" aria-hidden="true" />
-                            Acción propuesta: {{ proposal.tool }}
+                            <i class="bi bi-shield-check" aria-hidden="true" />
+                            {{ humanizeToolName(proposal.tool) }}
                         </p>
                         <p class="cdh-assistant__proposal-args">{{ describeArguments(proposal.arguments) }}</p>
                         <p class="cdh-assistant__proposal-note">No se ha cambiado nada. Confirme para aplicarlo.</p>
@@ -1135,7 +1189,7 @@ watch(
                 <div v-if="sending" class="cdh-assistant__message cdh-assistant__message--assistant">
                     <div class="cdh-assistant__bubble cdh-assistant__bubble--pending">
                         <span class="cdh-spinner" aria-hidden="true" />
-                        <span class="visually-hidden">Pensando…</span>
+                        <span>{{ progress.steps.value[progress.steps.value.length - 1]?.label ?? 'Consultando…' }}</span>
                     </div>
                 </div>
             </div>
@@ -1240,7 +1294,7 @@ watch(
     justify-content: space-between;
     gap: 0.5rem;
     padding: 0.75rem 1rem;
-    background-color: var(--cdh-brand, #123a5e);
+    background: linear-gradient(135deg, var(--cdh-sidebar-bg, #0c2742) 0%, var(--cdh-primary-interactive, #0273c7) 100%);
     color: #fff;
 }
 
@@ -1248,6 +1302,7 @@ watch(
     display: flex;
     align-items: center;
     gap: 0.6rem;
+    min-width: 0;
 }
 
 .cdh-assistant__heading {
@@ -1258,23 +1313,29 @@ watch(
 .cdh-assistant__status {
     margin: 0;
     font-size: 0.75rem;
-    opacity: 0.85;
+    opacity: 0.88;
 }
 
 .cdh-assistant__actions {
     display: flex;
-    gap: 0.25rem;
+    gap: 0.2rem;
+    flex: none;
 }
 
 .cdh-assistant__icon-btn {
+    display: inline-grid;
+    place-items: center;
+    width: 2.375rem;
+    height: 2.375rem;
     border: 0;
     background: transparent;
     color: #fff;
-    padding: 0.35rem 0.45rem;
-    border-radius: 0.35rem;
+    padding: 0;
+    border-radius: var(--cdh-radius, 8px);
     cursor: pointer;
     text-decoration: none;
     line-height: 1;
+    transition: background-color var(--cdh-transition-fast);
 }
 
 .cdh-assistant__icon-btn:hover {
@@ -1390,8 +1451,17 @@ watch(
 }
 
 .cdh-assistant__bubble--pending {
-    min-width: 2.5rem;
-    text-align: center;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.84rem;
+    color: var(--cdh-text-muted, #5b6b7a);
+}
+
+.cdh-assistant__proposal-list {
+    margin: 0 0 0.4rem;
+    padding-left: 1rem;
+    font-size: 0.8rem;
 }
 
 /* The user's own words, kept verbatim: their line breaks are meaningful and no

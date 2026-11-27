@@ -42,7 +42,7 @@ final class CreateAutomationRuleTool extends AbstractAiTool
                     'enum' => ['audit_action', 'schedule', 'task_due', 'document_request_due', 'receivable_overdue', 'support_sla_breach'],
                 ],
                 'trigger_config' => ['type' => 'object', 'description' => 'Configuración del disparador según vocabulario.'],
-                'condition_config' => ['type' => 'object', 'description' => 'Configuración de condiciones (vacío para schedule).', 'nullable' => true],
+                'condition_config' => ['type' => ['object', 'null'], 'description' => 'Configuración de condiciones (vacío para schedule).'],
                 'actions' => [
                     'type' => 'array',
                     'description' => 'Lista de acciones (mínimo 1).',
@@ -196,8 +196,8 @@ final class CreateAutomationRuleTool extends AbstractAiTool
                 if (! in_array($config['frequency'] ?? '', ['daily', 'weekly', 'monthly'])) {
                     throw new AiToolRejected('frequency debe ser daily, weekly o monthly');
                 }
-                if (! isset($config['time']) || ! preg_match('/^\d{2}:\d{2}$/', $config['time'])) {
-                    throw new AiToolRejected('time debe tener formato HH:MM');
+                if (! isset($config['time']) || ! is_string($config['time']) || preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $config['time']) !== 1) {
+                    throw new AiToolRejected('time debe tener formato válido HH:MM (00:00 a 23:59)');
                 }
                 if (($config['frequency'] ?? '') === 'weekly' && (! isset($config['day_of_week']) || $config['day_of_week'] < 0 || $config['day_of_week'] > 6)) {
                     throw new AiToolRejected('day_of_week debe ser 0-6 para weekly');
@@ -251,8 +251,8 @@ final class CreateAutomationRuleTool extends AbstractAiTool
                 }
                 break;
             case 'send_email':
-                if (empty($config['recipient_type'])) {
-                    throw new AiToolRejected("Acción {$index}: recipient_type es requerido");
+                if (empty($config['recipient_type']) || ! in_array($config['recipient_type'], ['client', 'specific_user', 'task_assignee', 'support_assignee'], true)) {
+                    throw new AiToolRejected("Acción {$index}: recipient_type inválido");
                 }
                 if ($config['recipient_type'] === 'specific_user' && empty($config['specific_user_id'])) {
                     throw new AiToolRejected("Acción {$index}: specific_user_id es requerido para recipient_type=specific_user");

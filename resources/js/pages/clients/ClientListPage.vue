@@ -6,6 +6,7 @@ import AppAlert from '@/components/ui/AppAlert.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppEmptyState from '@/components/ui/AppEmptyState.vue';
 import AppLoading from '@/components/ui/AppLoading.vue';
+import FilterBar from '@/components/ui/FilterBar.vue';
 import { useDebouncedRef } from '@/composables/useDebouncedRef';
 import { businessApi } from '@/services/api';
 import { ApiError } from '@/services/http';
@@ -160,6 +161,10 @@ const isFiltered = computed(
     () => settledSearch.value !== '' || status.value !== '' || companyId.value !== '',
 );
 
+const secondaryFilterCount = computed(
+    () => (status.value !== '' ? 1 : 0) + (companyId.value !== '' ? 1 : 0),
+);
+
 const total = computed(() => pagination.value?.total ?? 0);
 
 const rangeLabel = computed(() => {
@@ -208,9 +213,14 @@ Nuevo cliente
 
         <AppAlert v-if="error" variant="danger" :title="error" class="mb-4" />
 
-        <div class="cdh-filters" role="search">
-            <div class="cdh-filters__field cdh-filters__field--grow">
-                <label class="cdh-form-label" for="clients-search">Buscar</label>
+        <FilterBar
+            label="Filtrar clientes"
+            :active-count="secondaryFilterCount"
+            :has-filters="isFiltered"
+            @clear="clearFilters"
+        >
+            <template #search>
+                <label class="cdh-form-label" for="clients-search">Buscar cliente</label>
                 <input
                     id="clients-search"
                     v-model="search"
@@ -219,11 +229,11 @@ Nuevo cliente
                     placeholder="Documento, nombre, correo o teléfono"
                     autocomplete="off"
                 />
-            </div>
+            </template>
 
             <div class="cdh-filters__field">
                 <label class="cdh-form-label" for="clients-status">Estado</label>
-                <select id="clients-status" v-model="status" class="form-control form-control-sm">
+                <select id="clients-status" v-model="status" class="form-select form-select-sm">
                     <option value="">Todos</option>
                     <option value="active">Activos</option>
                     <option value="inactive">Inactivos</option>
@@ -232,7 +242,7 @@ Nuevo cliente
 
             <div v-if="canSeeCompanies" class="cdh-filters__field">
                 <label class="cdh-form-label" for="clients-company">Empresa</label>
-                <select id="clients-company" v-model="companyId" class="form-control form-control-sm">
+                <select id="clients-company" v-model="companyId" class="form-select form-select-sm">
                     <option value="">Todas</option>
                     <option v-for="company in companies" :key="company.id" :value="company.id">
                         {{ company.display_name }}
@@ -244,7 +254,7 @@ Nuevo cliente
                 <label class="cdh-form-label" for="clients-per-page">Por página</label>
                 <select
                     id="clients-per-page"
-                    class="form-control form-control-sm"
+                    class="form-select form-select-sm"
                     :value="perPage"
                     @change="perPage = Number(($event.target as HTMLSelectElement).value)"
                 >
@@ -253,16 +263,7 @@ Nuevo cliente
                     <option :value="100">100</option>
                 </select>
             </div>
-
-            <button
-                v-if="isFiltered"
-                type="button"
-                class="cdh-link"
-                @click="clearFilters"
-            >
-                Limpiar filtros
-            </button>
-        </div>
+        </FilterBar>
 
         <AppLoading v-if="loading && clients.length === 0" label="Cargando clientes" />
 
@@ -275,7 +276,6 @@ Nuevo cliente
                     : 'Registre el primer cliente para empezar a construir el portafolio.'
             "
             :action-label="isFiltered ? 'Limpiar filtros' : canCreate ? 'Nuevo cliente' : undefined"
-            :action-to="isFiltered ? undefined : { name: 'clients.create' }"
             @action="isFiltered ? clearFilters() : router.push({ name: 'clients.create' })"
         />
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
 import AppAlert from '@/components/ui/AppAlert.vue';
@@ -57,6 +57,12 @@ const listoParaCrear = computed(
         operator.value !== '' &&
         (!requiereNombre.value || operatorOtherName.value.trim() !== ''),
 );
+
+watch([periodId, companyId], () => {
+    digest.value = null;
+    candidatos.value = [];
+    avisoPrevio.value = null;
+});
 
 onMounted(async () => {
     try {

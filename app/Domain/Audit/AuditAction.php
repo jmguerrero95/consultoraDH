@@ -218,6 +218,26 @@ enum AuditAction: string
     case AiProposalRejected = 'ai.proposal.rejected';
     case AiProposalFailed = 'ai.proposal.failed';
 
+    // --- Samuel Empresarial integration ---------------------------------------
+    case SamuelCredentialsUpdated = 'samuel.credentials.updated';
+    case SamuelConnectionTested = 'samuel.connection.tested';
+    case SamuelCatalogsSynced = 'samuel.catalogs.synced';
+    case SamuelClientImported = 'samuel.client.imported';
+    case SamuelPilaProfileUpdated = 'samuel.pila_profile.updated';
+    case SamuelMappingUpdated = 'samuel.mapping.updated';
+    case SamuelAlignmentExecuted = 'samuel.alignment.executed';
+    case SamuelAffiliationSubmitted = 'samuel.affiliation.submitted';
+    case SamuelDocumentsUploaded = 'samuel.documents.uploaded';
+    case SamuelArlRequested = 'samuel.arl.requested';
+    case SamuelAffiliateDeactivated = 'samuel.affiliate.deactivated';
+    case SamuelPaymentSubmitted = 'samuel.payment.submitted';
+    case SamuelPaymentConfirmed = 'samuel.payment.confirmed';
+    case SamuelPaymentVoided = 'samuel.payment.voided';
+    case SamuelPlanillaGenerated = 'samuel.planilla.generated';
+    case SamuelPlanillaReported = 'samuel.planilla.reported';
+    case SamuelPlanillaDeleted = 'samuel.planilla.deleted';
+    case SamuelIncapacitySubmitted = 'samuel.incapacity.submitted';
+
     /**
      * Whether the action is a *mandatory* audit event.
      *

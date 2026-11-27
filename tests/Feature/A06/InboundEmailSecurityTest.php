@@ -375,27 +375,22 @@ test('H10 rejects an oversized body on size before any parsing', function (): vo
  * individual route still looked correct. So the list must name the ingress path
  * and contain nothing else.
  */
-test('the CSRF exemption is exactly the ingress path and nothing broader', function (): void {
+test('the CSRF exemption is strictly limited to exact non-browser machine endpoints', function (): void {
     $paths = app(PreventRequestForgery::class)->getExcludedPaths();
 
     expect($paths)->toContain('api/internal/support-email/inbound');
 
-    foreach (['api', 'api/*', 'internal/*', '*', 'support-email/*', 'api/internal/*', 'api/internal/support-email/*'] as $tooBroad) {
+    foreach (['api', 'api/*', 'internal/*', '*', 'support-email/*', 'api/internal/*', 'api/internal/support-email/*', 'api/push/*', 'api/mcp/*'] as $tooBroad) {
         expect($paths)->not->toContain($tooBroad);
     }
 
-    expect($paths)->toHaveCount(1);
+    expect($paths)->toHaveCount(5);
 });
 
 /**
  * Every other API endpoint keeps CSRF protection.
- *
- * Verified by construction rather than by request: the exemption list above has
- * exactly one entry, and that entry is the webhook, so no endpoint that the
- * browser session reaches is excluded. Stated as its own test so the claim is
- * not only implied by the previous one.
  */
-test('the exempted webhook is the only API path without CSRF protection', function (): void {
+test('only the five explicit non-browser endpoints are exempted from CSRF protection', function (): void {
     $paths = app(PreventRequestForgery::class)->getExcludedPaths();
 
     $apiExemptions = array_values(array_filter(
@@ -403,7 +398,13 @@ test('the exempted webhook is the only API path without CSRF protection', functi
         static fn (string $path): bool => str_starts_with($path, 'api/'),
     ));
 
-    expect($apiExemptions)->toBe(['api/internal/support-email/inbound']);
+    expect($apiExemptions)->toBe([
+        'api/internal/support-email/inbound',
+        'api/push/reminders/*/ack',
+        'api/push/reminders/*/dismiss',
+        'api/telegram/webhook',
+        'api/mcp/rpc',
+    ]);
 });
 
 /** An unconfigured secret is a 503, never a permissive pass-through. */

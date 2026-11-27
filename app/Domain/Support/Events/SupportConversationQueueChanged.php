@@ -45,6 +45,11 @@ class SupportConversationQueueChanged implements AuditableEvent, ShouldBroadcast
         ];
     }
 
+    public function broadcastAs(): string
+    {
+        return 'conversation.queue_changed';
+    }
+
     public function broadcastWith(): array
     {
         return [

@@ -81,6 +81,27 @@ class Client extends Model
         return $this->hasOne(User::class, 'client_id');
     }
 
+    /**
+     * Extended PILA / Samuel Empresarial profile for this client.
+     *
+     * @return HasOne<ClientPilaProfile, $this>
+     */
+    public function pilaProfile(): HasOne
+    {
+        return $this->hasOne(ClientPilaProfile::class, 'client_id');
+    }
+
+    /**
+     * External Samuel Empresarial mappings for this client.
+     *
+     * @return HasMany<SamuelEntityMapping, $this>
+     */
+    public function samuelMappings(): HasMany
+    {
+        return $this->hasMany(SamuelEntityMapping::class, 'local_id')
+            ->where('local_type', 'client');
+    }
+
     public function fullName(): string
     {
         return trim($this->first_names.' '.$this->last_names);

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, useSlots } from 'vue';
+import { Comment, computed, useSlots } from 'vue';
 
 /**
  * Inline status or error message.
@@ -58,6 +58,10 @@ const hasSlotContent = computed(() => {
     }
 
     return nodes.some((node) => {
+        if (node.type === Comment) {
+            return false;
+        }
+
         const children = (node as { children?: unknown }).children;
 
         if (typeof children === 'string') {

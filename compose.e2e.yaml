@@ -112,6 +112,10 @@ services:
       # presented to the development application or the reverse, even though both
       # are reachable from the same browser during a test run.
       SESSION_COOKIE: consultora_dh_e2e_session
+      # E2E runs strictly over internal HTTP (http://nginx-e2e) with no published
+      # ports, so inheriting SESSION_SECURE_COOKIE=true from an HTTPS host .env
+      # causes Chromium to reject the session and XSRF-TOKEN cookies.
+      SESSION_SECURE_COOKIE: "false"
 
       # Debug is off so that a failure inside a test run reports an exception
       # rather than rendering a debug page into a screenshot.

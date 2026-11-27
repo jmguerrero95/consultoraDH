@@ -94,10 +94,13 @@ return [
                 // Vite development server from localhost:5173. Both are the
                 // `localhost` host, so one entry covers them. Comma separated,
                 // to add a host without editing this file.
-                'allowed_origins' => array_values(array_filter(array_map(
+                'allowed_origins' => array_values(array_unique(array_filter(array_map(
                     'trim',
-                    explode(',', env('REVERB_ALLOWED_ORIGIN_HOSTS', 'localhost')),
-                ))),
+                    explode(',', (string) env('REVERB_ALLOWED_ORIGIN_HOSTS', implode(',', array_filter([
+                        'localhost',
+                        parse_url((string) env('APP_URL', ''), PHP_URL_HOST) ?: null,
+                    ])))),
+                )))),
                 'ping_interval' => env('REVERB_APP_PING_INTERVAL', 60),
                 'activity_timeout' => env('REVERB_APP_ACTIVITY_TIMEOUT', 30),
                 'max_connections' => env('REVERB_APP_MAX_CONNECTIONS'),

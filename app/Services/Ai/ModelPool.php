@@ -359,6 +359,12 @@ class ModelPool
                 $baseUrl = str_replace('{account_id}', $accountId, $baseUrl);
             }
 
+            // Skip providers whose endpoint still has an unresolved placeholder
+            // (e.g. Cloudflare configured with an API key but no account_id).
+            if (is_string($baseUrl) && str_contains($baseUrl, '{account_id}')) {
+                continue;
+            }
+
             $apiKey = $provider['api_key'] ?? null;
             $models = $provider['models'] ?? null;
 

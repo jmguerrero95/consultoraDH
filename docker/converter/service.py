@@ -171,16 +171,32 @@ def convert(input_path: str, input_extension: str, target: str) -> tuple[str, st
     profile = os.path.join(SCRATCH_DIR, f"profile-{run_id}")
     out_dir = os.path.join(SCRATCH_DIR, f"out-{run_id}")
 
-    os.makedirs(profile, exist_ok=True)
+    # Seed a throwaway LibreOffice user profile with MacroSecurityLevel=3
+    # (Very High) and external link updates disabled via registrymodifications.xcu.
+    # Passing bare `MacroSecurityLevel=3` on the CLI causes soffice to treat it
+    # as an input filename and fail.
+    user_dir = os.path.join(profile, "user")
+    os.makedirs(user_dir, exist_ok=True)
     os.makedirs(out_dir, exist_ok=True)
 
-    # `-env:UserInstallation` must be a URI, and the directory must not exist
-    # beforehand or LibreOffice silently reuses whatever is inside it.
+    xcu_path = os.path.join(user_dir, "registrymodifications.xcu")
+    with open(xcu_path, "w", encoding="utf-8") as xcu:
+        xcu.write(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<oor:items xmlns:oor="http://openoffice.org/2001/registry">\n'
+            '  <item oor:path="/org.openoffice.Office.Common/Security/Scripting">'
+            '<prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>\n'
+            '  <item oor:path="/org.openoffice.Office.Common/Security/Scripting">'
+            '<prop oor:name="DisableActiveContent" oor:op="fuse"><value>true</value></prop></item>\n'
+            '  <item oor:path="/org.openoffice.Office.Calc/Content/Update">'
+            '<prop oor:name="Link" oor:op="fuse"><value>2</value></prop></item>\n'
+            '</oor:items>\n'
+        )
+
     command = [
         "soffice",
         f"-env:UserInstallation=file://{profile}",
-        # Nothing here may reach the network or run anything embedded.
-        "MacroSecurityLevel=3",
+        "--headless",
         "--norestore",
         "--invisible",
         "--nologo",

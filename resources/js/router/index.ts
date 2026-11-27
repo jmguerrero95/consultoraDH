@@ -22,7 +22,14 @@ declare module 'vue-router' {
         /** Marks a route that redirects away when already signed in. */
         guestOnly?: boolean;
         /** The navigation entry, when the route belongs in the sidebar. */
-        nav?: { label: string; icon: string; order: number };
+        nav?: {
+            label: string;
+            icon: string;
+            order: number;
+            group: 'principal' | 'directorio' | 'finanzas' | 'gestion' | 'sistema';
+        };
+        /** Parent top-level nav route name for nested/detail views and breadcrumbs. */
+        navParent?: string;
         /**
          * Permission required to see the entry.
          *
@@ -103,7 +110,10 @@ const routes: RouteRecordRaw[] = [
                 path: 'dashboard',
                 name: 'dashboard',
                 component: () => import('@/pages/DashboardPage.vue'),
-                meta: { title: 'Inicio', nav: { label: 'Inicio', icon: 'bi-house-door', order: 1 } },
+                meta: {
+                    title: 'Inicio',
+                    nav: { label: 'Inicio', icon: 'bi-house-door', order: 1, group: 'principal' },
+                },
             },
             {
                 path: 'profile',
@@ -111,7 +121,6 @@ const routes: RouteRecordRaw[] = [
                 component: () => import('@/pages/ProfilePage.vue'),
                 meta: {
                     title: 'Mi perfil',
-                    nav: { label: 'Mi perfil', icon: 'bi-person-circle', order: 80 },
                 },
             },
             {
@@ -120,8 +129,14 @@ const routes: RouteRecordRaw[] = [
                 component: () => import('@/pages/SettingsPage.vue'),
                 meta: {
                     title: 'Configuración',
-                    nav: { label: 'Configuración', icon: 'bi-sliders', order: 90 },
-                    permission: 'settings.view',
+                    nav: { label: 'Configuración', icon: 'bi-sliders', order: 41, group: 'sistema' },
+                    permissionsAny: [
+                        'settings.view',
+                        'cutoffs.view',
+                        'rates.view',
+                        'social_security_entities.view',
+                        'notification_channels.manage',
+                    ],
                 },
             },
             {
@@ -130,7 +145,7 @@ const routes: RouteRecordRaw[] = [
                 component: () => import('@/pages/imports/ImportListPage.vue'),
                 meta: {
                     title: 'Importaciones',
-                    nav: { label: 'Importaciones', icon: 'bi-file-earmark-spreadsheet', order: 45 },
+                    nav: { label: 'Importaciones', icon: 'bi-cloud-upload', order: 12, group: 'directorio' },
                     permission: 'imports.view',
                 },
             },
@@ -138,7 +153,7 @@ const routes: RouteRecordRaw[] = [
                 path: 'imports/:id(\\d+)',
                 name: 'imports.show',
                 component: () => import('@/pages/imports/ImportDetailPage.vue'),
-                meta: { title: 'Detalle de la importación', permission: 'imports.view' },
+                meta: { title: 'Detalle de la importación', permission: 'imports.view', navParent: 'imports' },
             },
             {
                 path: 'clients',
@@ -157,7 +172,7 @@ const routes: RouteRecordRaw[] = [
                 component: () => import('@/pages/clients/ClientListPage.vue'),
                 meta: {
                     title: 'Clientes',
-                    nav: { label: 'Clientes', icon: 'bi-people', order: 10 },
+                    nav: { label: 'Clientes', icon: 'bi-people', order: 10, group: 'directorio' },
                     permission: 'clients.view',
                 },
             },
@@ -165,19 +180,19 @@ const routes: RouteRecordRaw[] = [
                 path: 'clients/new',
                 name: 'clients.create',
                 component: () => import('@/pages/clients/ClientFormPage.vue'),
-                meta: { title: 'Nuevo cliente', permission: 'clients.create' },
+                meta: { title: 'Nuevo cliente', permission: 'clients.create', navParent: 'clients' },
             },
             {
                 path: 'clients/:id(\\d+)',
                 name: 'clients.show',
                 component: () => import('@/pages/clients/ClientDetailPage.vue'),
-                meta: { title: 'Ficha del cliente', permission: 'clients.view' },
+                meta: { title: 'Ficha del cliente', permission: 'clients.view', navParent: 'clients' },
             },
             {
                 path: 'clients/:id(\\d+)/edit',
                 name: 'clients.edit',
                 component: () => import('@/pages/clients/ClientFormPage.vue'),
-                meta: { title: 'Editar cliente', permission: 'clients.update' },
+                meta: { title: 'Editar cliente', permission: 'clients.update', navParent: 'clients' },
             },
             {
                 path: 'companies',
@@ -185,7 +200,7 @@ const routes: RouteRecordRaw[] = [
                 component: () => import('@/pages/companies/CompanyListPage.vue'),
                 meta: {
                     title: 'Empresas',
-                    nav: { label: 'Empresas', icon: 'bi-building', order: 20 },
+                    nav: { label: 'Empresas', icon: 'bi-building', order: 11, group: 'directorio' },
                     permission: 'companies.view',
                 },
             },
@@ -193,19 +208,19 @@ const routes: RouteRecordRaw[] = [
                 path: 'companies/new',
                 name: 'companies.create',
                 component: () => import('@/pages/companies/CompanyFormPage.vue'),
-                meta: { title: 'Nueva empresa', permission: 'companies.create' },
+                meta: { title: 'Nueva empresa', permission: 'companies.create', navParent: 'companies' },
             },
             {
                 path: 'companies/:id(\\d+)',
                 name: 'companies.show',
                 component: () => import('@/pages/companies/CompanyDetailPage.vue'),
-                meta: { title: 'Ficha de la empresa', permission: 'companies.view' },
+                meta: { title: 'Ficha de la empresa', permission: 'companies.view', navParent: 'companies' },
             },
             {
                 path: 'companies/:id(\\d+)/edit',
                 name: 'companies.edit',
                 component: () => import('@/pages/companies/CompanyFormPage.vue'),
-                meta: { title: 'Editar empresa', permission: 'companies.update' },
+                meta: { title: 'Editar empresa', permission: 'companies.update', navParent: 'companies' },
             },
             {
                 // The financial module. Ordered after the directory because a
@@ -216,7 +231,7 @@ const routes: RouteRecordRaw[] = [
                 component: () => import('@/pages/periods/PeriodListPage.vue'),
                 meta: {
                     title: 'Periodos',
-                    nav: { label: 'Periodos', icon: 'bi-calendar3', order: 30 },
+                    nav: { label: 'Periodos', icon: 'bi-calendar3', order: 22, group: 'finanzas' },
                     permission: 'periods.view',
                 },
             },
@@ -231,6 +246,7 @@ const routes: RouteRecordRaw[] = [
                 meta: {
                     title: 'Obligaciones del periodo',
                     permissionsAll: ['periods.view', 'obligations.view'],
+                    navParent: 'periods',
                 },
             },
             {
@@ -239,7 +255,7 @@ const routes: RouteRecordRaw[] = [
                 component: () => import('@/pages/payments/PaymentListPage.vue'),
                 meta: {
                     title: 'Pagos',
-                    nav: { label: 'Pagos', icon: 'bi-cash-coin', order: 40 },
+                    nav: { label: 'Pagos', icon: 'bi-cash-coin', order: 21, group: 'finanzas' },
                     permission: 'payments.view',
                 },
             },
@@ -249,7 +265,7 @@ const routes: RouteRecordRaw[] = [
                 component: () => import('@/pages/receivables/ReceivablesPage.vue'),
                 meta: {
                     title: 'Cartera',
-                    nav: { label: 'Cartera', icon: 'bi-list-check', order: 50 },
+                    nav: { label: 'Cartera', icon: 'bi-wallet2', order: 20, group: 'finanzas' },
                     permission: 'receivables.view',
                 },
             },
@@ -261,7 +277,7 @@ const routes: RouteRecordRaw[] = [
                 name: 'clients.account',
                 component: () => import('@/pages/receivables/ClientAccountPage.vue'),
                 props: true,
-                meta: { title: 'Cuenta del cliente', permission: 'receivables.view' },
+                meta: { title: 'Cuenta del cliente', permission: 'receivables.view', navParent: 'receivables' },
             },
             {
                 // Under Configuración, because a cutoff and a rate are configuration
@@ -272,11 +288,7 @@ const routes: RouteRecordRaw[] = [
                 component: () => import('@/pages/settings/BillingSettingsPage.vue'),
                 meta: {
                     title: 'Fechas de corte y valores',
-                    nav: {
-                        label: 'Fechas de corte y valores',
-                        icon: 'bi-sliders2-vertical',
-                        order: 89,
-                    },
+                    navParent: 'settings',
                     // At least one, not `cutoffs.view`: the page holds two independently
                     // permitted domains and a rates-only role is entitled to its half.
                     permissionsAny: ['cutoffs.view', 'rates.view'],
@@ -290,11 +302,7 @@ const routes: RouteRecordRaw[] = [
                 component: () => import('@/pages/settings/SocialSecurityEntityListPage.vue'),
                 meta: {
                     title: 'Entidades de seguridad social',
-                    nav: {
-                        label: 'Entidades de seguridad social',
-                        icon: 'bi-hospital',
-                        order: 91,
-                    },
+                    navParent: 'settings',
                     permission: 'social_security_entities.view',
                 },
             },
@@ -307,11 +315,7 @@ const routes: RouteRecordRaw[] = [
                 component: () => import('@/pages/settings/TelegramSettingsPage.vue'),
                 meta: {
                     title: 'Notificaciones por Telegram',
-                    nav: {
-                        label: 'Notificaciones por Telegram',
-                        icon: 'bi-telegram',
-                        order: 92,
-                    },
+                    navParent: 'settings',
                     permission: 'notification_channels.manage',
                 },
             },
@@ -323,12 +327,36 @@ const routes: RouteRecordRaw[] = [
                 component: () => import('@/pages/settings/SystemStatusPage.vue'),
                 meta: {
                     title: 'Estado del sistema',
-                    nav: {
-                        label: 'Estado del sistema',
-                        icon: 'bi-kanban',
-                        order: 93,
-                    },
+                    navParent: 'settings',
                     permission: 'settings.view',
+                },
+            },
+            {
+                path: 'settings/push',
+                name: 'push-settings',
+                component: () => import('@/pages/settings/PushSettingsPage.vue'),
+                meta: {
+                    title: 'Push y dispositivos',
+                    navParent: 'settings',
+                    permission: 'notification_channels.manage',
+                },
+            },
+            {
+                path: 'settings/notifications',
+                name: 'notification-preferences',
+                component: () => import('@/pages/settings/NotificationPreferencesPage.vue'),
+                meta: {
+                    title: 'Mis notificaciones',
+                    navParent: 'settings',
+                },
+            },
+            {
+                path: 'settings/telegram-personal',
+                name: 'telegram-personal',
+                component: () => import('@/pages/settings/TelegramPersonalPage.vue'),
+                meta: {
+                    title: 'Mi Telegram',
+                    navParent: 'settings',
                 },
             },
             {
@@ -343,7 +371,8 @@ const routes: RouteRecordRaw[] = [
                     nav: {
                         label: 'Automatizaciones',
                         icon: 'bi-magic',
-                        order: 65,
+                        order: 40,
+                        group: 'sistema',
                     },
                     permission: 'automations.view',
                 },
@@ -354,7 +383,7 @@ const routes: RouteRecordRaw[] = [
                 component: () => import('@/pages/planillas/PlanillaListPage.vue'),
                 meta: {
                     title: 'Planillas',
-                    nav: { label: 'Planillas', icon: 'bi-file-earmark-spreadsheet', order: 15 },
+                    nav: { label: 'Planillas', icon: 'bi-table', order: 23, group: 'finanzas' },
                     permission: 'planillas.view',
                 },
             },
@@ -362,14 +391,14 @@ const routes: RouteRecordRaw[] = [
                 path: 'planillas/nueva',
                 name: 'planillas.create',
                 component: () => import('@/pages/planillas/PlanillaCreatePage.vue'),
-                meta: { title: 'Generar planilla', permission: 'planillas.create' },
+                meta: { title: 'Generar planilla', permission: 'planillas.create', navParent: 'planillas' },
             },
             {
                 path: 'planillas/:id(\\d+)',
                 name: 'planillas.show',
                 component: () => import('@/pages/planillas/PlanillaDetailPage.vue'),
                 props: true,
-                meta: { title: 'Detalle de la planilla', permission: 'planillas.view' },
+                meta: { title: 'Detalle de la planilla', permission: 'planillas.view', navParent: 'planillas' },
             },
             {
                 path: 'operacion',
@@ -377,10 +406,20 @@ const routes: RouteRecordRaw[] = [
                 component: () => import('@/pages/operacion/OperacionPage.vue'),
                 meta: {
                     title: 'Operación',
-                    nav: { label: 'Operación', icon: 'bi-check2-square', order: 25 },
+                    nav: { label: 'Operación', icon: 'bi-check2-square', order: 30, group: 'gestion' },
                     // At least one: a collections role works tasks without opening
                     // planillas, and a read-only role may read either.
                     permissionsAny: ['novelties.view', 'tasks.view'],
+                },
+            },
+            {
+                path: 'samuel',
+                name: 'samuel',
+                component: () => import('@/pages/samuel/SamuelHubPage.vue'),
+                meta: {
+                    title: 'Samuel Empresarial',
+                    nav: { label: 'Samuel', icon: 'bi-diagram-3', order: 31, group: 'gestion' },
+                    permission: 'samuel.view',
                 },
             },
             {
@@ -400,7 +439,7 @@ const routes: RouteRecordRaw[] = [
                         ? { name: 'operacion' }
                         : { name: 'operacion.tareas.detalle', params: { id } };
                 },
-                meta: { title: 'Operación' },
+                meta: { title: 'Operación', navParent: 'operacion' },
             },
             {
                 // Real task detail. The server route
@@ -411,7 +450,7 @@ const routes: RouteRecordRaw[] = [
                 name: 'operacion.tareas.detalle',
                 component: () => import('@/pages/operacion/TaskDetailPage.vue'),
                 props: true,
-                meta: { title: 'Detalle de la tarea', permission: 'tasks.view' },
+                meta: { title: 'Detalle de la tarea', permission: 'tasks.view', navParent: 'operacion' },
             },
             {
                 path: 'documentos',
@@ -419,7 +458,7 @@ const routes: RouteRecordRaw[] = [
                 component: () => import('@/pages/documentos/DocumentosPage.vue'),
                 meta: {
                     title: 'Documentos',
-                    nav: { label: 'Documentos', icon: 'bi-folder2-open', order: 35 },
+                    nav: { label: 'Documentos', icon: 'bi-folder2-open', order: 31, group: 'gestion' },
                     permission: 'documents.view',
                 },
             },
@@ -436,20 +475,24 @@ const routes: RouteRecordRaw[] = [
                 path: 'soporte',
                 name: 'support',
                 component: () => import('@/pages/support/Inbox.vue'),
-                meta: { title: 'Soporte', nav: { label: 'Soporte', icon: 'bi-headset', order: 60 }, permission: 'support.view' },
+                meta: {
+                    title: 'Soporte',
+                    nav: { label: 'Soporte', icon: 'bi-headset', order: 32, group: 'gestion' },
+                    permission: 'support.view',
+                },
             },
             {
                 path: 'soporte/nueva',
                 name: 'support.create',
                 component: () => import('@/pages/support/Conversation.vue'),
-                meta: { title: 'Nueva conversación', permission: 'support.reply' },
+                meta: { title: 'Nueva conversación', permission: 'support.reply', navParent: 'support' },
             },
             {
                 path: 'soporte/:id(\\d+)',
                 name: 'support.show',
                 component: () => import('@/pages/support/Conversation.vue'),
                 props: true,
-                meta: { title: 'Conversación', permission: 'support.view' },
+                meta: { title: 'Conversación', permission: 'support.view', navParent: 'support' },
             },
             {
                 path: 'reportes',
@@ -457,7 +500,7 @@ const routes: RouteRecordRaw[] = [
                 component: () => import('@/pages/reportes/ReportesPage.vue'),
                 meta: {
                     title: 'Reportes',
-                    nav: { label: 'Reportes', icon: 'bi-bar-chart', order: 55 },
+                    nav: { label: 'Reportes', icon: 'bi-bar-chart-line', order: 33, group: 'gestion' },
                     permission: 'reports.view',
                 },
             },
@@ -467,7 +510,7 @@ const routes: RouteRecordRaw[] = [
                 component: () => import('@/pages/Asistente/Index.vue'),
                 meta: {
                     title: 'Asistente IA',
-                    nav: { label: 'Asistente IA', icon: 'bi-robot', order: 70 },
+                    nav: { label: 'Asistente IA', icon: 'bi-stars', order: 2, group: 'principal' },
                     permission: 'ai.use',
                 },
             },

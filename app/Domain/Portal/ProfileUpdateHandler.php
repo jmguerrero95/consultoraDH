@@ -7,6 +7,8 @@ namespace App\Domain\Portal;
 use App\Domain\Audit\AuditAction;
 use App\Domain\Audit\AuditRecorder;
 use App\Domain\Clients\Actions\UpdateClient;
+use App\Domain\Users\UserStatus;
+use App\Jobs\SendWebPushNotification;
 use App\Models\Client;
 use App\Models\ClientProfileUpdateRequest;
 use App\Models\User;
@@ -55,17 +57,46 @@ final class ProfileUpdateHandler
             throw new \InvalidArgumentException('No hay cambios válidos para proponer.');
         }
 
-        return ClientProfileUpdateRequest::query()->create([
+        $created = ClientProfileUpdateRequest::query()->create([
             'client_id' => $client->id,
             'requested_by_user_id' => $requester->id,
             'proposed_changes' => $filtered,
             'status' => ProfileUpdateRequestStatus::Pending,
         ]);
+
+        // Notify active staff reviewers without exposing PII fields on lock screen.
+        $reviewers = User::query()
+            ->where('account_type', 'staff')
+            ->where('status', UserStatus::Active->value)
+            ->get()
+            ->filter(fn (User $u): bool => $u->can('client_update_requests.review') && $u->allowsPushCategory('documents'))
+            ->take(15);
+
+        $fieldCount = count($filtered);
+        $fieldsWord = $fieldCount === 1 ? '1 campo' : "{$fieldCount} campos";
+
+        foreach ($reviewers as $reviewer) {
+            SendWebPushNotification::dispatch(
+                (int) $reviewer->id,
+                'Solicitud de cambio de perfil',
+                "Un cliente propuso actualizar {$fieldsWord} desde el portal.\nPendiente de revisión.",
+                [
+                    'type' => 'profile_update_request',
+                    'category' => 'documents',
+                    'tag' => 'profile-update-'.(int) $created->id,
+                    'url' => '/clients/'.(int) $client->id,
+                    'private_title' => 'Solicitud desde el portal · Consultora DH',
+                    'private_body' => 'Hay una solicitud de actualización de perfil pendiente.',
+                ],
+            );
+        }
+
+        return $created;
     }
 
     public function approve(ClientProfileUpdateRequest $request, User $reviewer, ?string $note = null): ClientProfileUpdateRequest
     {
-        return DB::transaction(function () use ($request, $reviewer, $note): ClientProfileUpdateRequest {
+        $approved = DB::transaction(function () use ($request, $reviewer, $note): ClientProfileUpdateRequest {
             $fresh = ClientProfileUpdateRequest::query()
                 ->whereKey($request->id)
                 ->lockForUpdate()
@@ -99,6 +130,22 @@ final class ProfileUpdateHandler
 
             return $fresh;
         });
+
+        if ($approved->requested_by_user_id) {
+            SendWebPushNotification::dispatch(
+                (int) $approved->requested_by_user_id,
+                'Actualización de perfil aprobada',
+                'Tus nuevos datos ya fueron aplicados en Consultora DH.',
+                [
+                    'type' => 'portal_profile_reviewed',
+                    'category' => 'documents',
+                    'tag' => 'profile-update-'.(int) $approved->id,
+                    'url' => '/portal/perfil',
+                ],
+            );
+        }
+
+        return $approved;
     }
 
     public function reject(ClientProfileUpdateRequest $request, string $reason, User $reviewer): ClientProfileUpdateRequest
@@ -107,7 +154,7 @@ final class ProfileUpdateHandler
             throw new \InvalidArgumentException('Indique el motivo del rechazo.');
         }
 
-        return DB::transaction(function () use ($request, $reason, $reviewer): ClientProfileUpdateRequest {
+        $rejected = DB::transaction(function () use ($request, $reason, $reviewer): ClientProfileUpdateRequest {
             $fresh = ClientProfileUpdateRequest::query()
                 ->whereKey($request->id)
                 ->lockForUpdate()
@@ -131,5 +178,21 @@ final class ProfileUpdateHandler
 
             return $fresh;
         });
+
+        if ($rejected->requested_by_user_id) {
+            SendWebPushNotification::dispatch(
+                (int) $rejected->requested_by_user_id,
+                'Solicitud de cambio de perfil revisada',
+                'Tu solicitud no pudo aprobarse. Toca para ver las observaciones en tu perfil.',
+                [
+                    'type' => 'portal_profile_reviewed',
+                    'category' => 'documents',
+                    'tag' => 'profile-update-'.(int) $rejected->id,
+                    'url' => '/portal/perfil',
+                ],
+            );
+        }
+
+        return $rejected;
     }
 }

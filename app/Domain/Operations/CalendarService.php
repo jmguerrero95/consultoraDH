@@ -38,7 +38,7 @@ final class CalendarService
             if ($task->due_on !== null) {
                 $events[] = [
                     'type' => 'task_due',
-                    'date' => $task->due_on,
+                    'date' => $this->formatDate($task->due_on),
                     'title' => 'Tarea: '.$task->title,
                     'priority' => $task->priority->value,
                 ];
@@ -46,7 +46,7 @@ final class CalendarService
             if ($task->reminder_at !== null) {
                 $events[] = [
                     'type' => 'task_reminder',
-                    'date' => $task->reminder_at->toDateString(),
+                    'date' => $this->formatDate($task->reminder_at),
                     'title' => 'Recordatorio: '.$task->title,
                     'priority' => $task->priority->value,
                 ];
@@ -62,13 +62,14 @@ final class CalendarService
         foreach ($requests as $request) {
             $events[] = [
                 'type' => 'document_request_due',
-                'date' => $request->due_on,
+                'date' => $this->formatDate($request->due_on),
                 'title' => 'Solicitud: '.$request->title,
                 'priority' => 'normal',
             ];
         }
 
         $sheets = ContributionSheet::query()
+            ->with('company:id,legal_name')
             ->whereIn('status', ['submitted', 'paid'])
             ->where(function ($q) use ($start, $end): void {
                 $q->whereBetween('submitted_on', [$start->toDateString(), $end->toDateString()])
@@ -77,40 +78,54 @@ final class CalendarService
             ->get();
 
         foreach ($sheets as $sheet) {
+            $companyName = $sheet->company?->legal_name ?? 'Empresa';
+
             if ($sheet->submitted_on !== null) {
                 $events[] = [
                     'type' => 'planilla_submitted',
-                    'date' => $sheet->submitted_on->toDateString(),
-                    'title' => 'Planilla enviada: '.$sheet->company->legal_name,
+                    'date' => $this->formatDate($sheet->submitted_on),
+                    'title' => 'Planilla enviada: '.$companyName,
                     'priority' => 'normal',
                 ];
             }
             if ($sheet->paid_on !== null) {
                 $events[] = [
                     'type' => 'planilla_paid',
-                    'date' => $sheet->paid_on->toDateString(),
-                    'title' => 'Planilla pagada: '.$sheet->company->legal_name,
+                    'date' => $this->formatDate($sheet->paid_on),
+                    'title' => 'Planilla pagada: '.$companyName,
                     'priority' => 'normal',
                 ];
             }
         }
 
         $obligations = MonthlyObligation::query()
+            ->with('period:id,period_month')
             ->whereNotNull('due_on')
             ->whereBetween('due_on', [$start->toDateString(), $end->toDateString()])
             ->get();
 
         foreach ($obligations as $obligation) {
+            $periodLabel = $obligation->period?->period_month?->format('Y-m') ?? 'Sin periodo';
+
             $events[] = [
                 'type' => 'obligation_due',
-                'date' => $obligation->due_on,
-                'title' => 'Obligación: '.$obligation->period->period_month->format('Y-m'),
+                'date' => $this->formatDate($obligation->due_on),
+                'title' => 'Obligación: '.$periodLabel,
                 'priority' => 'normal',
             ];
         }
 
-        usort($events, fn (array $a, array $b): int => strcmp($a['date'], $b['date']));
+        usort($events, fn (array $a, array $b): int => strcmp((string) $a['date'], (string) $b['date']));
 
         return $events;
+    }
+
+    private function formatDate(mixed $value): string
+    {
+        if ($value instanceof \DateTimeInterface) {
+            return $value->format('Y-m-d');
+        }
+
+        return (string) $value;
     }
 }

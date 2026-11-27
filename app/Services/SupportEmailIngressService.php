@@ -494,7 +494,7 @@ class SupportEmailIngressService
             $inbound = SupportInboundEmail::create([
                 'external_message_id' => $parsed['message_id'],
                 'ingress_fingerprint' => $fingerprint,
-                'from_address' => $parsed['from'],
+                'from_address' => $parsed['from'] ?? '',
                 'to_address' => $parsed['to'] ?? '',
                 'subject' => $parsed['subject'],
                 'body_text' => $parsed['body_text'],
@@ -512,7 +512,7 @@ class SupportEmailIngressService
         $inbound = SupportInboundEmail::create([
             'external_message_id' => $parsed['message_id'],
             'ingress_fingerprint' => $fingerprint,
-            'from_address' => $parsed['from'],
+            'from_address' => $parsed['from'] ?? '',
             'to_address' => $parsed['to'] ?? '',
             'subject' => $parsed['subject'],
             'body_text' => $parsed['body_text'],

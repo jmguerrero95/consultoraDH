@@ -194,11 +194,24 @@ export interface NotificationPreferencesPayload {
     preferences: {
         in_app: boolean;
         push: boolean;
+        push_tasks?: boolean;
+        push_support?: boolean;
+        push_documents?: boolean;
+        push_reports_ai?: boolean;
+        push_system?: boolean;
+        push_privacy_mode?: boolean;
+        push_quiet_hours_enabled?: boolean;
+        push_quiet_start?: string;
+        push_quiet_end?: string;
         telegram_task_reminders: boolean;
         telegram_report_ready: boolean;
     };
     available: Record<
-        keyof NotificationPreferencesPayload['preferences'],
+        'in_app' | 'push' | 'telegram_task_reminders' | 'telegram_report_ready',
+        { label: string; description: string; default: boolean }
+    >;
+    push_categories?: Record<
+        'push_tasks' | 'push_support' | 'push_documents' | 'push_reports_ai' | 'push_system',
         { label: string; description: string; default: boolean }
     >;
     telegram_linked: boolean;
@@ -209,6 +222,7 @@ export interface PushDevice {
     id: number;
     label: string;
     host: string;
+    fingerprint?: string | null;
     created_at: string | null;
     last_success_at: string | null;
     failed_at: string | null;
@@ -227,6 +241,8 @@ export interface PushOverviewPayload {
         configured: boolean;
         public_key: string | null;
         source: string;
+        subject?: string;
+        subject_valid?: boolean;
         service_worker: boolean;
         rotation_warning: string;
     };
@@ -2005,7 +2021,7 @@ export interface AutomationRunListPayload {
 
 /** One configurable field, as the server describes it. */
 export interface VocabularyField {
-    type: 'string' | 'integer';
+    type: 'string' | 'integer' | 'array';
     label: string;
     options?: string[];
 }

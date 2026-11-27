@@ -275,12 +275,14 @@ final class AnalyzeTableTool extends AbstractAiTool
 
             $payload = array_merge([$sheet['headers']], $sheet['rows']);
 
-            $artifact = $this->artifacts->execute([
+            $artifactArgs = $this->artifacts->validate([
                 'format' => $arguments['export'],
                 'filename' => $filename,
                 'title' => $title,
                 'content' => (string) json_encode($payload, JSON_UNESCAPED_UNICODE),
-            ], $user);
+            ]);
+
+            $artifact = $this->artifacts->execute($artifactArgs, $user);
 
             $result['artifact'] = $artifact;
             $result['download_url'] = $artifact['download_url'] ?? null;

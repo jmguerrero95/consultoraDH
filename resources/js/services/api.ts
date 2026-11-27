@@ -129,6 +129,7 @@ interface ApiClient {
     telegramPersonal: {
         show(): Promise<TelegramPersonalPayload>;
         issueCode(): Promise<TelegramBindingCodePayload>;
+        test(): Promise<{ message: string; dedupe_key: string }>;
         unlink(): Promise<{ message: string; removed: number }>;
     };
 
@@ -198,7 +199,7 @@ interface ApiClient {
             allocatable(clientId: number): Promise<AllocatableResponse>;
             vocabulary(): Promise<PaymentVocabularyPayload>;
             previewAutoAllocation(paymentId: number): Promise<{ plan: AutoAllocationPlan }>;
-            autoAllocate(paymentId: number): Promise<{ message: string; plan: AutoAllocationPlan; payment: PaymentSummary }>;
+            autoAllocate(paymentId: number, payload?: { idempotency_key?: string }): Promise<{ message: string; plan: AutoAllocationPlan; payment: PaymentSummary }>;
             reverseAllocation(allocationId: number, reason: string): Promise<{ message: string; allocation: { id: number; reversed_at: string | null; reversal_reason: string | null }; payment: PaymentSummary }>;
             void(paymentId: number, reason: string): Promise<{ message: string; payment: PaymentSummary }>;
         };
@@ -254,7 +255,6 @@ interface ApiClient {
             }>;
             rebuildPlan(id: number): Promise<{ message: string }>;
             apply(id: number, identity: { plan_revision: number; plan_digest: string }): Promise<{ message: string; data: LegacyImportDetail }>;
-            cancel(id: number): Promise<{ message: string }>;
         };
         automations: {
             vocabulary(): Promise<AutomationVocabulary>;
@@ -293,7 +293,7 @@ interface ApiClient {
             revoke(id: number): Promise<{ message: string }>;
             test(id: number, message?: string): Promise<{ message: string }>;
             status(): Promise<TelegramStatusPayload>;
-            events(): Promise<{ events: Record<string, TelegramEventDefinition>; available: string[] }>;
+            events(): Promise<{ events: Record<string, TelegramEventDefinition>; available: string[]; admin_available?: string[] }>;
             deliveries(params?: { status?: string; dedupe_key?: string; page?: number; per_page?: number }): Promise<{
                 data: TelegramDelivery[];
                 pagination: Pagination;
@@ -391,20 +391,34 @@ interface ApiClient {
         storeSubscription(payload: {
             endpoint: string;
             keys: { p256dh: string; auth: string };
-        }): Promise<{ id: number }>;
+        }): Promise<{ id: number; fingerprint?: string }>;
         destroySubscription(id: number): Promise<{ message: string }>;
+        destroyCurrentSubscription(endpoint: string): Promise<{ message: string; deleted: number }>;
         overview(): Promise<PushOverviewPayload>;
         saveVapidKeys(payload: {
             public_key?: string;
             private_key?: string;
+            subject?: string;
             confirm?: boolean;
         }): Promise<{
             message: string;
             configured: boolean;
             source: string;
             public_key: string | null;
+            subject?: string;
+            subject_valid?: boolean;
             requires_confirmation?: boolean;
         }>;
+        generateVapidKeys(confirm?: boolean): Promise<{
+            message: string;
+            configured: boolean;
+            source: string;
+            public_key: string | null;
+            subject?: string;
+            subject_valid?: boolean;
+            requires_confirmation?: boolean;
+        }>;
+        purgeFailedDevices(): Promise<{ message: string; deleted: number }>;
     };
 }
 
@@ -516,6 +530,10 @@ export const api: ApiClient = {
             return request<TelegramBindingCodePayload>('POST', '/api/telegram/binding-token', { body: {} });
         },
 
+        test(): Promise<{ message: string; dedupe_key: string }> {
+            return request<{ message: string; dedupe_key: string }>('POST', '/api/telegram/personal/test', { body: {} });
+        },
+
         unlink(): Promise<{ message: string; removed: number }> {
             return request<{ message: string; removed: number }>('DELETE', '/api/telegram/personal');
         },
@@ -561,7 +579,12 @@ export const api: ApiClient = {
             },
 
             companyOptions(search?: string): Promise<{ companies: CompanySummary[] }> {
-                return request('GET', '/api/company-options', { query: { search } });
+                const isDefault = !search || search.trim() === '';
+
+                return request('GET', '/api/company-options', {
+                    query: { search },
+                    cacheTtl: isDefault ? 60_000 : 0,
+                });
             },
         },
 
@@ -1071,8 +1094,8 @@ export const api: ApiClient = {
                 return request<Record<string, unknown>>('GET', '/api/telegram/webhook');
             },
 
-            registerWebhook(): Promise<{ message: string; expected_url: string }> {
-                return request('POST', '/api/telegram/webhook', { body: {} });
+            registerWebhook(): Promise<{ message: string; expected_url: string; commands_synced?: boolean }> {
+                return request('POST', '/api/telegram/webhook/register', { body: {} });
             },
 
             rotateWebhookSecret(): Promise<{ message: string; grace_hours?: number }> {
@@ -1262,6 +1285,7 @@ export const api: ApiClient = {
             const response = await request<{ id: number; name: string }[] | { data: { id: number; name: string }[] }>(
                 'GET',
                 '/api/support/queues',
+                { cacheTtl: 60_000 },
             );
 
             // The controller answers with a bare array. Normalise here so every
@@ -1312,7 +1336,7 @@ export const api: ApiClient = {
          * question they were actually asking.
          */
         agents(): Promise<{ data: { id: number; name: string; email: string }[] }> {
-            return request('GET', '/api/support/agents');
+            return request('GET', '/api/support/agents', { cacheTtl: 60_000 });
         },
 
         uploadAttachment(conversationId: number, file: File): Promise<{ data: unknown }> {
@@ -1362,12 +1386,18 @@ export const api: ApiClient = {
         storeSubscription(payload: {
             endpoint: string;
             keys: { p256dh: string; auth: string };
-        }): Promise<{ id: number }> {
-            return request<{ id: number }>('POST', '/api/push/subscriptions', { body: payload });
+        }): Promise<{ id: number; fingerprint?: string }> {
+            return request<{ id: number; fingerprint?: string }>('POST', '/api/push/subscriptions', { body: payload });
         },
 
         destroySubscription(id: number): Promise<{ message: string }> {
             return request<{ message: string }>('DELETE', `/api/push/subscriptions/${id}`);
+        },
+
+        destroyCurrentSubscription(endpoint: string): Promise<{ message: string; deleted: number }> {
+            return request<{ message: string; deleted: number }>('DELETE', '/api/push/subscriptions/current', {
+                body: { endpoint },
+            });
         },
 
         overview(): Promise<PushOverviewPayload> {
@@ -1377,15 +1407,34 @@ export const api: ApiClient = {
         saveVapidKeys(payload: {
             public_key?: string;
             private_key?: string;
+            subject?: string;
             confirm?: boolean;
         }): Promise<{
             message: string;
             configured: boolean;
             source: string;
             public_key: string | null;
+            subject?: string;
+            subject_valid?: boolean;
             requires_confirmation?: boolean;
         }> {
             return request('PUT', '/api/push/vapid-keys', { body: payload });
+        },
+
+        generateVapidKeys(confirm = false): Promise<{
+            message: string;
+            configured: boolean;
+            source: string;
+            public_key: string | null;
+            subject?: string;
+            subject_valid?: boolean;
+            requires_confirmation?: boolean;
+        }> {
+            return request('POST', '/api/push/vapid-keys/generate', { body: { confirm } });
+        },
+
+        purgeFailedDevices(): Promise<{ message: string; deleted: number }> {
+            return request<{ message: string; deleted: number }>('DELETE', '/api/push/devices/failed');
         },
     },
 } as const satisfies ApiClient;

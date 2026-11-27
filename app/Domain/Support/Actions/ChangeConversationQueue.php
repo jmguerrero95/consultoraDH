@@ -47,7 +47,7 @@ class ChangeConversationQueue
 
             // If new assignee provided, validate
             if ($assigneeId && $newAssignee) {
-                if ($newAssignee->account_type !== 'staff' || ! $newAssignee->status->value === 'active') {
+                if ($newAssignee->account_type !== 'staff' || $newAssignee->status->value !== 'active') {
                     throw new \InvalidArgumentException('Assignee must be an active staff user');
                 }
 

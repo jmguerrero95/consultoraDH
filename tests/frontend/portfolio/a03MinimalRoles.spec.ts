@@ -474,7 +474,9 @@ describe('§55 rates.view alone', () => {
     });
 
     it('reaches the page at all, which is what permissionsAny is for', () => {
-        expect(navigationFor(['rates.view'])).toContain('Fechas de corte y valores');
+        // Billing settings now lives inside the grouped Configuración hub, which is
+        // always reachable from the sidebar and surfaces only cards the role can access.
+        expect(navigationFor(['rates.view'])).toContain('Configuración');
     });
 });
 

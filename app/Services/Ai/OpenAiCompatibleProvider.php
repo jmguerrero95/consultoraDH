@@ -178,7 +178,7 @@ class OpenAiCompatibleProvider implements CloudAiProvider
             throw $this->classify($response->status(), $response->json(), $response->headers());
         }
 
-        return $this->parse($response->json());
+        return $this->parse($response->json(), $response->headers());
     }
 
     /**
@@ -245,7 +245,7 @@ class OpenAiCompatibleProvider implements CloudAiProvider
                 'The AI provider refused the content under its safety policy.'.$detail
             ),
 
-            $status === 401 || $status === 403 => AiProviderException::authentication(
+            $status === 401 || $status === 402 || $status === 403 => AiProviderException::authentication(
                 'The AI provider rejected the configured credentials.'.$detail
             ),
 
@@ -302,10 +302,11 @@ class OpenAiCompatibleProvider implements CloudAiProvider
      */
     private function retryAfterSeconds(array $headers): ?int
     {
+        $normalized = array_change_key_case($headers, CASE_LOWER);
         $waits = [];
 
         foreach (['retry-after', 'x-ratelimit-reset-requests', 'x-ratelimit-reset-tokens'] as $name) {
-            $value = $headers[$name][0] ?? null;
+            $value = $normalized[$name][0] ?? null;
 
             if (! is_string($value) || trim($value) === '') {
                 continue;
@@ -378,14 +379,14 @@ class OpenAiCompatibleProvider implements CloudAiProvider
      */
     private function looksAccountWide(?array $body): bool
     {
-        // The independent free providers (Groq, Cloudflare, Gemini, OpenCode Zen)
-        // meter a *free plan*, and that plan belongs to the account, not to a
-        // model: a 429 there means the deployment is walled for the window,
-        // whichever model it would ask next. Trying a sibling model of the same
-        // account would spend another request to learn the same thing.
+        // Cloudflare Workers AI meters a shared daily account neuron pool, and
+        // OpenCode Zen meters a single account plan: a 429 there belongs to the
+        // account regardless of model. Groq and Gemini meter RPM/TPM/RPD per
+        // model, so a 429 on one model only becomes account-wide when the
+        // provider's own error text signals an account-level or daily quota wall.
         $host = parse_url((string) ($this->slot()['base_url'] ?? ''), PHP_URL_HOST) ?: '';
 
-        foreach (['api.groq.com', 'api.cloudflare.com', 'generativelanguage.googleapis.com', 'opencode.ai'] as $named) {
+        foreach (['api.cloudflare.com', 'opencode.ai'] as $named) {
             if ($host === $named || str_ends_with($host, '.'.$named)) {
                 return true;
             }
@@ -405,7 +406,18 @@ class OpenAiCompatibleProvider implements CloudAiProvider
 
         $text = mb_strtolower($text);
 
-        foreach (['free-models', 'free model', 'free models', 'daily limit', 'insufficient credits', 'requires more credits', 'add credits'] as $marker) {
+        foreach ([
+            'free-models',
+            'free model',
+            'free models',
+            'daily limit',
+            'insufficient credits',
+            'requires more credits',
+            'add credits',
+            'organization',
+            'account limit',
+            'quota exceeded for billing',
+        ] as $marker) {
             if (str_contains($text, $marker)) {
                 return true;
             }
@@ -559,12 +571,11 @@ class OpenAiCompatibleProvider implements CloudAiProvider
             'does not support',
             "doesn't support",
             'do not support',
-            'unknown',
-            'unrecognized',
-            'unrecognised',
-            'invalid',
             'not available',
             'no tool',
+            'unknown field',
+            'unrecognized request argument',
+            'unrecognised request argument',
         ] as $marker) {
             if (str_contains($text, $marker)) {
                 return true;
@@ -576,8 +587,9 @@ class OpenAiCompatibleProvider implements CloudAiProvider
 
     /**
      * @param  array<string, mixed>|null  $body
+     * @param  array<string, array<int, string>>  $headers
      */
-    private function parse(?array $body): AiResponse
+    private function parse(?array $body, array $headers = []): AiResponse
     {
         $choice = $body['choices'][0] ?? null;
 
@@ -635,7 +647,53 @@ class OpenAiCompatibleProvider implements CloudAiProvider
             $this->name,
             $this->slot()['model'],
             is_string($body['id'] ?? null) ? $body['id'] : null,
+            $this->nearRateLimitSeconds($headers),
         );
+    }
+
+    /**
+     * Detect proactive near-limit signals from HTTP 200 rate-limit headers
+     * (e.g. Groq's `x-ratelimit-remaining-requests` / `-tokens`) so the resolver
+     * can yield the next turn to a healthy peer before colliding with a 429.
+     *
+     * @param  array<string, array<int, string>>  $headers
+     */
+    private function nearRateLimitSeconds(array $headers): ?int
+    {
+        if ($headers === []) {
+            return null;
+        }
+
+        $normalized = array_change_key_case($headers, CASE_LOWER);
+        $waits = [];
+
+        $remReq = $normalized['x-ratelimit-remaining-requests'][0] ?? null;
+        $limReq = $normalized['x-ratelimit-limit-requests'][0] ?? null;
+        if (is_numeric($remReq)) {
+            $remaining = (int) $remReq;
+            $limit = is_numeric($limReq) ? (int) $limReq : 0;
+            $lowByRatio = $limit >= 10 && ($remaining / $limit) <= 0.10;
+            if ($remaining <= 1 || $lowByRatio) {
+                $reset = $normalized['x-ratelimit-reset-requests'][0] ?? null;
+                $parsed = is_string($reset) ? $this->parseWait($reset) : null;
+                $waits[] = max(5, min($parsed ?? 30, 120));
+            }
+        }
+
+        $remTok = $normalized['x-ratelimit-remaining-tokens'][0] ?? null;
+        $limTok = $normalized['x-ratelimit-limit-tokens'][0] ?? null;
+        if (is_numeric($remTok)) {
+            $remaining = (int) $remTok;
+            $limit = is_numeric($limTok) ? (int) $limTok : 0;
+            $lowByRatio = $limit > 0 && ($remaining / $limit) <= 0.10;
+            if ($remaining < 2000 || $lowByRatio) {
+                $reset = $normalized['x-ratelimit-reset-tokens'][0] ?? null;
+                $parsed = is_string($reset) ? $this->parseWait($reset) : null;
+                $waits[] = max(5, min($parsed ?? 30, 120));
+            }
+        }
+
+        return $waits === [] ? null : max($waits);
     }
 
     /**

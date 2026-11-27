@@ -91,19 +91,38 @@ return [
     'content_security_policy' => [
         'enabled' => (bool) env('CSP_ENABLED', false),
 
-        'value' => implode('; ', [
-            "default-src 'self'",
-            "base-uri 'self'",
-            "form-action 'self'",
-            "frame-ancestors 'none'",
-            "object-src 'none'",
-            // Compiled CSS and JavaScript are self hosted; no CDN is used.
-            "script-src 'self'",
-            "style-src 'self'",
-            "img-src 'self' data:",
-            "font-src 'self' data:",
-            "connect-src 'self'",
-        ]),
+        'value' => (static function (): string {
+            $connectSources = ["'self'"];
+
+            // Include the configured Reverb WebSocket endpoint in `connect-src`
+            // so realtime Support/Notification channels are not blocked when CSP
+            // is enabled in production.
+            $reverbHost = env('VITE_REVERB_HOST') ?: env('REVERB_HOST');
+
+            if (is_string($reverbHost) && trim($reverbHost) !== '') {
+                $host = trim($reverbHost);
+                $scheme = strtolower((string) (env('VITE_REVERB_SCHEME') ?: env('REVERB_SCHEME') ?: 'https'));
+                $wsScheme = $scheme === 'http' ? 'ws' : 'wss';
+                $port = env('VITE_REVERB_PORT') ?: env('REVERB_PORT');
+                $defaultPort = $wsScheme === 'wss' ? '443' : '80';
+                $portSuffix = ($port !== null && $port !== '' && (string) $port !== $defaultPort) ? ':'.$port : '';
+                $connectSources[] = "{$wsScheme}://{$host}{$portSuffix}";
+            }
+
+            return implode('; ', [
+                "default-src 'self'",
+                "base-uri 'self'",
+                "form-action 'self'",
+                "frame-ancestors 'none'",
+                "object-src 'none'",
+                // Compiled CSS and JavaScript are self hosted; no CDN is used.
+                "script-src 'self'",
+                "style-src 'self'",
+                "img-src 'self' data:",
+                "font-src 'self' data:",
+                'connect-src '.implode(' ', $connectSources),
+            ]);
+        })(),
     ],
 
 ];

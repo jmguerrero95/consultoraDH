@@ -47,18 +47,23 @@ export function useRealtime() {
    * unsubscribe function either way.
    */
   function join(channel: string, handlers: ChannelCallbacks): () => void {
+    let cancelled = false
+
     if (!realtime.isConnected) {
       void realtime
         .initialize()
         .catch(() => undefined)
         .finally(() => {
-          realtime.joinPrivateChannel(channel, handlers)
+          if (!cancelled) {
+            realtime.joinPrivateChannel(channel, handlers)
+          }
         })
     } else {
       realtime.joinPrivateChannel(channel, handlers)
     }
 
     return () => {
+      cancelled = true
       realtime.leaveChannel(channel)
     }
   }
@@ -80,35 +85,38 @@ export function useRealtime() {
     },
   ) {
     return join(`support.conversation.${conversationId}`, {
-      'message.created': (data: RealtimeMessageEvent<TMessage>) => {
+      '.message.created': (data: RealtimeMessageEvent<TMessage>) => {
         if (data.message?.message_kind === 'note') {
           callbacks.onNote?.(data.message)
         } else {
           callbacks.onMessage?.(data.message)
         }
       },
-      'note.created': (data: RealtimeMessageEvent<TMessage>) => {
+      '.note.created': (data: RealtimeMessageEvent<TMessage>) => {
         callbacks.onNote?.(data.message)
       },
-      'read.updated': (data: RealtimeConversationEvent<TConversation>) => {
+      '.read.updated': (data: RealtimeConversationEvent<TConversation>) => {
         callbacks.onReadUpdate?.(data)
       },
-      'conversation.updated': (data: RealtimeConversationEvent<TConversation>) => {
+      '.conversation.updated': (data: RealtimeConversationEvent<TConversation>) => {
         callbacks.onConversationUpdate?.(data)
       },
-      'conversation.assigned': (data: RealtimeConversationEvent<TConversation>) => {
+      '.conversation.assigned': (data: RealtimeConversationEvent<TConversation>) => {
         callbacks.onAssignment?.(data)
       },
-      'conversation.queue_changed': (data: RealtimeConversationEvent<TConversation>) => {
+      '.conversation.queue_changed': (data: RealtimeConversationEvent<TConversation>) => {
         callbacks.onQueueChange?.(data)
       },
-      'conversation.resolved': (data: RealtimeConversationEvent<TConversation>) => {
+      '.conversation.resolved': (data: RealtimeConversationEvent<TConversation>) => {
         callbacks.onResolution?.(data)
       },
-      'conversation.reopened': (data: RealtimeConversationEvent<TConversation>) => {
+      '.conversation.closed': (data: RealtimeConversationEvent<TConversation>) => {
+        callbacks.onConversationUpdate?.(data)
+      },
+      '.conversation.reopened': (data: RealtimeConversationEvent<TConversation>) => {
         callbacks.onReopen?.(data)
       },
-      'conversation.created': (data: RealtimeConversationEvent<TConversation>) => {
+      '.conversation.created': (data: RealtimeConversationEvent<TConversation>) => {
         callbacks.onConversationUpdate?.(data)
       },
     })
@@ -124,7 +132,7 @@ export function useRealtime() {
     },
   ) {
     return join(`support.staff.conversation.${conversationId}`, {
-      'note.created': (data: RealtimeMessageEvent<TMessage>) => {
+      '.note.created': (data: RealtimeMessageEvent<TMessage>) => {
         callbacks.onNote?.(data.message)
       },
     })
@@ -141,12 +149,12 @@ export function useRealtime() {
     },
   ) {
     return join(`support.queue.${queueId}`, {
-      'conversation.created': (data: RealtimeConversationEvent<TConversation>) => {
+      '.conversation.created': (data: RealtimeConversationEvent<TConversation>) => {
         if (data.conversation !== undefined) {
           callbacks.onNewConversation?.(data.conversation)
         }
       },
-      'conversation.updated': (data: RealtimeConversationEvent<TConversation>) => {
+      '.conversation.updated': (data: RealtimeConversationEvent<TConversation>) => {
         callbacks.onConversationUpdate?.(data)
       },
     })
@@ -164,6 +172,7 @@ export function useRealtime() {
     },
   ) {
     const channel = `support.user.${userId}`
+    let cancelled = false
 
     const handlers: ChannelCallbacks = {
       'presence:here': (members: PresenceMember[]) => {
@@ -182,10 +191,13 @@ export function useRealtime() {
         .initialize()
         .catch(() => undefined)
         .finally(() => {
-          realtime.joinPresenceChannel(channel, handlers)
+          if (!cancelled) {
+            realtime.joinPresenceChannel(channel, handlers)
+          }
         })
 
       return () => {
+        cancelled = true
         realtime.leaveChannel(channel)
       }
     }
@@ -193,6 +205,7 @@ export function useRealtime() {
     realtime.joinPresenceChannel(channel, handlers)
 
     return () => {
+      cancelled = true
       realtime.leaveChannel(channel)
     }
   }

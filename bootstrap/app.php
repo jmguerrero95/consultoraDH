@@ -140,6 +140,13 @@ return Application::configure(dirname(__DIR__))
             ->dailyAt('08:00')
             ->withoutOverlapping()
             ->onOneServer();
+
+        // Keep recent failed jobs visible for incident triage while preventing
+        // stale rows older than 14 days from keeping queue health degraded forever.
+        $schedule->command('queue:prune-failed --hours=336')
+            ->dailyAt('03:30')
+            ->withoutOverlapping()
+            ->onOneServer();
     })
     ->withMiddleware(function (Middleware $middleware): void {
         // Baseline security headers on every dynamic response.
@@ -236,7 +243,13 @@ return Application::configure(dirname(__DIR__))
             'api/internal/support-email/inbound',
             'api/push/reminders/*/ack',
             'api/push/reminders/*/dismiss',
+            'api/push/reminders/*/snooze',
+            'api/push/reminders/*/complete',
+            'api/push/support/*/read',
             'api/telegram/webhook',
+            // MCP JSON-RPC is authenticated strictly via Bearer token (`auth.mcp`),
+            // never via browser session cookies.
+            'api/mcp/rpc',
         ]);
 
         /*

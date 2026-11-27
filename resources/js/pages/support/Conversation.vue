@@ -7,6 +7,7 @@ import AppAlert from '@/components/ui/AppAlert.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppLoading from '@/components/ui/AppLoading.vue';
 import { api } from '@/services/api';
+import { usePushNotifications } from '@/composables/usePushNotifications';
 import { useRealtime } from '@/composables/useRealtime';
 import { useAuthStore } from '@/stores/auth';
 
@@ -65,6 +66,7 @@ const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 const realtime = useRealtime();
+const push = usePushNotifications();
 
 const conversation = ref<Conversation | null>(null);
 const messages = ref<Message[]>([]);
@@ -92,6 +94,18 @@ const fileInput = ref<HTMLInputElement | null>(null);
 const queues = ref<{ id: number; name: string }[]>([]);
 const staffUsers = ref<{ id: number; name: string }[]>([]);
 const hasMoreMessages = ref(false);
+const openDropdown = ref<'queue' | 'assignee' | null>(null);
+
+function toggleDropdown(menu: 'queue' | 'assignee'): void {
+  openDropdown.value = openDropdown.value === menu ? null : menu;
+}
+
+function handleDocumentClick(event: MouseEvent): void {
+  const target = event.target as HTMLElement | null;
+  if (!target?.closest('.support-dropdown')) {
+    openDropdown.value = null;
+  }
+}
 
 /** Create-mode state. */
 const isCreateMode = computed(() => conversationId.value === null);
@@ -306,7 +320,8 @@ async function loadConversation() {
   const id = conversationId.value;
 
   if (id === null) {
-    // Create mode: nothing to load.
+    // Create mode: still load available queues so the form selector is populated.
+    await loadMetadata();
     return;
   }
 
@@ -322,6 +337,7 @@ async function loadConversation() {
     hasMoreMessages.value = loaded.length >= 50;
     await loadMetadata();
     await markRead();
+    void push.closeNotificationsByTag(`support-conv-${id}`);
     await nextTick();
     scrollToBottom();
   } catch (e) {
@@ -334,12 +350,22 @@ async function loadConversation() {
 
 async function loadMetadata() {
   try {
-    const [queuesRes, staffRes] = await Promise.all([api.support.queues(), api.support.agents()]);
+    const queuesRes = await api.support.queues();
     queues.value = Array.isArray(queuesRes) ? queuesRes : (queuesRes.data ?? []);
+  } catch (e) {
+    console.error('Error loading support queues:', e);
+  }
+
+  if (!auth.can('support.assign')) {
+    staffUsers.value = [];
+    return;
+  }
+
+  try {
+    const staffRes = await api.support.agents();
     staffUsers.value = (staffRes.data ?? []).map((u) => ({ id: u.id, name: u.name }));
   } catch (e) {
-    // The conversation is readable without them; the dropdowns simply stay empty and say so.
-    console.error('Error loading support metadata:', e);
+    console.error('Error loading support agents:', e);
   }
 }
 
@@ -720,54 +746,70 @@ async function createConversation(): Promise<void> {
   }
 }
 
-onMounted(() => {
-  void loadConversation();
+let cleanupRealtime: (() => void) | null = null;
+
+function bindRealtime(id: number | null): void {
+  cleanupRealtime?.();
+  cleanupRealtime = null;
 
   // No id means no conversation, so no channel: subscribing would ask the server to
   // authorise `support.conversation.NaN`, which is what produced the 500 on
   // `/broadcasting/auth`.
-  const id = conversationId.value;
-
   if (id === null) {
     return;
   }
 
+  const updateFromEvent = (data: { conversation?: Conversation }): void => {
+    if (conversation.value && data?.conversation) {
+      conversation.value = { ...conversation.value, ...data.conversation };
+    }
+  };
+
   const unsubscribe = realtime.subscribeToConversation<Message, Conversation>(id, {
     onMessage: (message) => appendIncoming(message),
-    onConversationUpdate: (data) => {
-      if (conversation.value && data.conversation) {
-        conversation.value = { ...conversation.value, ...data.conversation };
-      }
-    },
+    onConversationUpdate: updateFromEvent,
+    onAssignment: updateFromEvent,
+    onQueueChange: updateFromEvent,
+    onResolution: updateFromEvent,
+    onReopen: updateFromEvent,
   });
 
   const unsubscribeStaff = realtime.subscribeToStaffConversation<Message>(id, {
     onNote: (message) => appendIncoming(message),
   });
 
-  const container = document.querySelector('.messages-container');
-
-  if (container) {
-    container.addEventListener('scroll', () => {
-      if (container.scrollTop === 0 && hasMoreMessages.value && !loading.value) {
-        void loadMoreMessages();
-      }
-    });
-  }
-
   cleanupRealtime = () => {
     unsubscribe();
     unsubscribeStaff();
   };
+}
+
+onMounted(() => {
+  document.addEventListener('click', handleDocumentClick);
+  void loadConversation();
+  bindRealtime(conversationId.value);
 });
 
-let cleanupRealtime: (() => void) | null = null;
+watch(conversationId, (nextId, prevId) => {
+  if (nextId === prevId) {
+    return;
+  }
+
+  openDropdown.value = null;
+  conversation.value = null;
+  messages.value = [];
+  error.value = null;
+  actionError.value = null;
+  void loadConversation();
+  bindRealtime(nextId);
+});
 
 watch(messages, () => {
   void nextTick(() => scrollToBottom());
 }, { deep: true });
 
 onUnmounted(() => {
+  document.removeEventListener('click', handleDocumentClick);
   cleanupRealtime?.();
   releaseMicrophone();
 });
@@ -906,20 +948,22 @@ onUnmounted(() => {
                         </button>
                     </div>
 
-                    <div v-if="canAssign" class="dropdown">
+                    <div v-if="canAssign" class="dropdown support-dropdown position-relative">
                         <button
                             class="btn btn-outline-secondary btn-sm dropdown-toggle"
                             type="button"
-                            data-bs-toggle="dropdown"
+                            :aria-expanded="openDropdown === 'queue'"
+                            @click.stop="toggleDropdown('queue')"
                         >
                             Cola: {{ conversation?.queue?.name || 'Sin cola' }}
                         </button>
-                        <ul class="dropdown-menu">
+                        <ul class="dropdown-menu" :class="{ show: openDropdown === 'queue' }">
                             <li v-for="q in queues" :key="q.id">
                                 <button
+                                    type="button"
                                     class="dropdown-item"
                                     :class="{ active: conversation?.queue?.id === q.id }"
-                                    @click="changeQueue(q.id)"
+                                    @click="openDropdown = null; changeQueue(q.id)"
                                 >
                                     {{ q.name }}
                                 </button>
@@ -930,29 +974,32 @@ onUnmounted(() => {
                         </ul>
                     </div>
 
-                    <div v-if="canAssign" class="dropdown">
+                    <div v-if="canAssign" class="dropdown support-dropdown position-relative">
                         <button
                             class="btn btn-outline-secondary btn-sm dropdown-toggle"
                             type="button"
-                            data-bs-toggle="dropdown"
+                            :aria-expanded="openDropdown === 'assignee'"
+                            @click.stop="toggleDropdown('assignee')"
                         >
                             Asignar: {{ conversation?.assignee?.name || 'Sin asignar' }}
                         </button>
-                        <ul class="dropdown-menu">
+                        <ul class="dropdown-menu" :class="{ show: openDropdown === 'assignee' }">
                             <li>
                                 <button
+                                    type="button"
                                     class="dropdown-item"
                                     :class="{ active: !conversation?.assignee }"
-                                    @click="assignConversation(null)"
+                                    @click="openDropdown = null; assignConversation(null)"
                                 >
                                     Sin asignar
                                 </button>
                             </li>
                             <li v-for="u in staffUsers" :key="u.id">
                                 <button
+                                    type="button"
                                     class="dropdown-item"
                                     :class="{ active: conversation?.assignee?.id === u.id }"
-                                    @click="assignConversation(u.id)"
+                                    @click="openDropdown = null; assignConversation(u.id)"
                                 >
                                     {{ u.name }}
                                 </button>
@@ -963,9 +1010,9 @@ onUnmounted(() => {
             </div>
 
             <!-- Messages -->
-            <div class="flex-grow-1 overflow-auto messages-container p-3" style="background-color: #f5f7fa;">
+            <div class="flex-grow-1 overflow-auto messages-container p-3">
                 <div v-if="messages.length === 0" class="text-center text-muted py-5">
-                    <i class="bi bi-chat display-1" aria-hidden="true" />
+                    <i class="bi bi-chat display-4" aria-hidden="true" />
                     <p class="mt-3">No hay mensajes en esta conversación</p>
                 </div>
 
@@ -973,7 +1020,7 @@ onUnmounted(() => {
                     <button
                         v-if="hasMoreMessages"
                         type="button"
-                        class="btn btn-sm btn-outline-secondary d-block mx-auto mb-3"
+                        class="cdh-btn cdh-btn--secondary cdh-btn--sm btn btn-sm d-block mx-auto mb-3"
                         @click="loadMoreMessages"
                     >
                         Cargar mensajes anteriores
@@ -983,41 +1030,48 @@ onUnmounted(() => {
                         v-for="msg in messages"
                         :key="msg.id"
                         class="message-item mb-3"
-                        :class="{ 'text-end': isStaffMessage(msg), 'ms-auto': isStaffMessage(msg), 'me-auto': !isStaffMessage(msg) }"
-                        style="max-width: 80%;"
+                        :class="{ 'ms-auto': isStaffMessage(msg), 'me-auto': !isStaffMessage(msg) }"
                     >
                         <div class="d-flex gap-2" :class="{ 'flex-row-reverse': isStaffMessage(msg) }">
                             <div
                                 v-if="!isStaffMessage(msg)"
-                                class="avatar-circle bg-primary text-white d-flex align-items-center justify-content-center flex-shrink-0"
-                                style="width: 36px; height: 36px; font-size: 0.85rem;"
+                                class="avatar-circle avatar-circle--client flex-shrink-0"
                             >
                                 {{ authorName(msg).charAt(0).toUpperCase() }}
                             </div>
 
-                            <div class="d-flex flex-column" style="max-width: 100%;">
-                                <div class="d-flex align-items-center gap-2 mb-1">
+                            <div class="d-flex flex-column min-w-0 flex-grow-1">
+                                <div
+                                    class="d-flex flex-wrap align-items-center gap-2 mb-1"
+                                    :class="{ 'justify-content-end': isStaffMessage(msg) }"
+                                >
                                     <span class="fw-medium small">{{ authorName(msg) }}</span>
-                                    <span class="badge bg-light text-dark border small">{{ authorRole(msg) }}</span>
+                                    <span class="cdh-badge cdh-badge--neutral">{{ authorRole(msg) }}</span>
                                     <span class="text-muted small">{{ formatRelativeTime(msg.created_at) }}</span>
                                 </div>
 
                                 <div
-                                    class="bg-white rounded-3 p-3 shadow-sm"
-                                    :class="{ 'border-warning': isInternalNote(msg) }"
-                                    style="border-left: 3px solid #0d6efd;"
+                                    class="support-bubble"
+                                    :class="{
+                                        'support-bubble--note': isInternalNote(msg),
+                                        'support-bubble--staff': isStaffMessage(msg) && !isInternalNote(msg),
+                                    }"
                                 >
-                                    <div v-if="msg.body_text" class="mb-2" style="white-space: pre-wrap;">{{ msg.body_text }}</div>
+                                    <div v-if="isInternalNote(msg)" class="support-bubble__note-tag">
+                                        <i class="bi bi-lock-fill" aria-hidden="true" />
+                                        <span>Nota interna (solo equipo)</span>
+                                    </div>
+                                    <div v-if="msg.body_text" class="mb-2" style="white-space: pre-wrap; overflow-wrap: anywhere;">{{ msg.body_text }}</div>
 
                                     <div v-if="msg.attachments && msg.attachments.length > 0" class="mt-2">
-                                        <div class="fw-small text-muted mb-1">Adjuntos:</div>
+                                        <div class="small text-muted mb-1">Adjuntos:</div>
                                         <div
                                             v-for="att in msg.attachments"
                                             :key="att.id"
-                                            class="attachment-item d-flex align-items-center gap-2 p-2 bg-light rounded mb-1"
+                                            class="attachment-item d-flex align-items-center gap-2 p-2 rounded mb-1"
                                         >
                                             <i
-                                                class="bi me-2"
+                                                class="bi"
                                                 :class="ATTACHMENT_ICONS[attachmentKind(att)]"
                                                 style="font-size: 1.2rem;"
                                                 aria-hidden="true"
@@ -1028,18 +1082,18 @@ onUnmounted(() => {
                                                     {{ formatBytes(att.size_bytes) }}
                                                 </div>
                                             </div>
-                                            <div class="d-flex gap-1">
+                                            <div class="d-flex gap-1 flex-shrink-0">
                                                 <button
                                                     v-if="attachmentKind(att) === 'audio'"
                                                     type="button"
-                                                    class="btn btn-sm btn-outline-primary"
+                                                    class="cdh-btn cdh-btn--secondary cdh-btn--sm btn btn-sm"
                                                     :aria-label="`Reproducir ${att.original_name}`"
                                                     @click="playAudio(att)"
                                                 >
                                                     <i class="bi bi-play-fill" aria-hidden="true" />
                                                 </button>
                                                 <a
-                                                    class="btn btn-sm btn-outline-secondary"
+                                                    class="cdh-btn cdh-btn--secondary cdh-btn--sm btn btn-sm"
                                                     :href="attachmentUrl(att)"
                                                     :download="att.original_name"
                                                     :aria-label="`Descargar ${att.original_name}`"
@@ -1054,8 +1108,7 @@ onUnmounted(() => {
 
                             <div
                                 v-if="isStaffMessage(msg)"
-                                class="avatar-circle bg-secondary text-white d-flex align-items-center justify-content-center flex-shrink-0"
-                                style="width: 36px; height: 36px; font-size: 0.85rem;"
+                                class="avatar-circle avatar-circle--staff flex-shrink-0"
                             >
                                 {{ authorName(msg).charAt(0).toUpperCase() }}
                             </div>
@@ -1065,28 +1118,30 @@ onUnmounted(() => {
             </div>
 
             <!-- Composer -->
-            <div v-if="canReply" class="border-top p-3 bg-white">
+            <div v-if="canReply && conversation?.status !== 'closed'" class="support-composer border-top p-3 bg-white">
                 <div v-if="showNoteForm" class="mb-3">
-                    <div class="d-flex gap-2">
+                    <div class="d-flex flex-column flex-sm-row gap-2">
                         <textarea
                             v-model="noteText"
                             class="form-control flex-grow-1"
                             rows="2"
                             placeholder="Nota interna (no visible para el cliente)…"
                         />
-                        <AppButton variant="secondary" :loading="sendingNote" @click="sendNote">
-                            Enviar nota
-                        </AppButton>
-                        <AppButton
-                            variant="ghost"
-                            @click="showNoteForm = false; noteText = ''"
-                        >
-                            Cancelar
-                        </AppButton>
+                        <div class="d-flex flex-sm-column gap-2">
+                            <AppButton variant="secondary" :loading="sendingNote" @click="sendNote">
+                                Enviar nota
+                            </AppButton>
+                            <AppButton
+                                variant="ghost"
+                                @click="showNoteForm = false; noteText = ''"
+                            >
+                                Cancelar
+                            </AppButton>
+                        </div>
                     </div>
                 </div>
 
-                <div class="d-flex gap-2 align-items-end">
+                <div class="d-flex flex-wrap gap-2 mb-2">
                     <AppButton
                         v-if="!showNoteForm"
                         variant="secondary"
@@ -1116,77 +1171,139 @@ onUnmounted(() => {
                             Descartar
                         </AppButton>
                     </template>
-
-                    <div class="input-group flex-grow-1">
-                        <input
-                            ref="fileInput"
-                            type="file"
-                            class="form-control"
-                            style="display: none;"
-                            accept=".pdf,.jpg,.jpeg,.png,.csv,.docx,.xlsx,.webm,.ogg,.mp3,.m4a"
-                            @change="handleFileUpload"
-                        />
-                        <button
-                            type="button"
-                            class="btn btn-outline-secondary"
-                            title="Adjuntar archivo"
-                            aria-label="Adjuntar archivo"
-                            :disabled="uploadingAttachment"
-                            @click="triggerFileInput"
-                        >
-                            <span v-if="uploadingAttachment" class="spinner-border spinner-border-sm" aria-hidden="true" />
-                            <i v-else class="bi bi-paperclip" aria-hidden="true" />
-                        </button>
-                        <input
-                            v-model="replyText"
-                            type="text"
-                            class="form-control flex-grow-1"
-                            placeholder="Escriba un mensaje…"
-                            @keydown.enter.exact.prevent="sendMessage"
-                        />
-                        <AppButton :loading="sending" :disabled="!replyText.trim()" @click="sendMessage">
-                            Enviar
-                        </AppButton>
-                    </div>
                 </div>
+
+                <div class="input-group">
+                    <input
+                        ref="fileInput"
+                        type="file"
+                        class="form-control"
+                        style="display: none;"
+                        accept=".pdf,.jpg,.jpeg,.png,.csv,.docx,.xlsx,.webm,.ogg,.mp3,.m4a"
+                        @change="handleFileUpload"
+                    />
+                    <button
+                        type="button"
+                        class="btn btn-outline-secondary"
+                        title="Adjuntar archivo"
+                        aria-label="Adjuntar archivo"
+                        :disabled="uploadingAttachment"
+                        @click="triggerFileInput"
+                    >
+                        <span v-if="uploadingAttachment" class="spinner-border spinner-border-sm" aria-hidden="true" />
+                        <i v-else class="bi bi-paperclip" aria-hidden="true" />
+                    </button>
+                    <input
+                        v-model="replyText"
+                        type="text"
+                        class="form-control"
+                        placeholder="Escriba un mensaje…"
+                        @keydown.enter.exact.prevent="sendMessage"
+                    />
+                    <AppButton :loading="sending" :disabled="!replyText.trim()" @click="sendMessage">
+                        Enviar
+                    </AppButton>
+                </div>
+            </div>
+            <div v-else-if="conversation?.status === 'closed'" class="border-top p-3 bg-light text-center small text-muted">
+                Esta conversación está cerrada. Puede reabrirla desde los botones superiores si necesita continuar.
             </div>
         </div>
     </div>
 </template>
 
 <style scoped>
+.conversation-view {
+    display: flex;
+    flex-direction: column;
+    height: calc(100dvh - var(--cdh-topbar-height) - 3.5rem);
+    min-height: 28rem;
+    background: var(--cdh-surface);
+    border: 1px solid var(--cdh-border);
+    border-radius: var(--cdh-radius-lg);
+    overflow: hidden;
+    box-shadow: var(--cdh-shadow-xs);
+}
+
 .messages-container {
+    background: var(--cdh-background);
     scroll-behavior: smooth;
+    -webkit-overflow-scrolling: touch;
 }
 
 .message-item {
-    transition: background-color 0.2s;
+    max-width: 82%;
+}
+
+.avatar-circle {
+    width: 2.25rem;
+    height: 2.25rem;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: #fff;
+}
+
+.avatar-circle--client {
+    background: var(--cdh-primary-interactive);
+}
+
+.avatar-circle--staff {
+    background: var(--cdh-sidebar-bg);
+}
+
+.support-bubble {
+    background: var(--cdh-surface);
+    border: 1px solid var(--cdh-border);
+    border-left: 3px solid var(--cdh-primary-interactive);
+    border-radius: var(--cdh-radius-lg);
+    padding: 0.75rem 1rem;
+    box-shadow: var(--cdh-shadow-xs);
+    text-align: left;
+}
+
+.support-bubble--staff {
+    background: var(--cdh-primary-subtle);
+    border-color: var(--cdh-primary-border);
+    border-left-color: var(--cdh-primary-interactive);
+}
+
+.support-bubble--note {
+    background: var(--cdh-warning-subtle);
+    border-color: rgba(154, 103, 0, 0.25);
+    border-left: 3px solid var(--cdh-warning);
+}
+
+.support-bubble__note-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin-bottom: 0.4rem;
+    font-size: var(--cdh-font-size-xs);
+    font-weight: var(--cdh-font-weight-semibold);
+    color: var(--cdh-warning);
 }
 
 .attachment-item {
-    transition: all 0.2s ease;
-}
-
-.attachment-item:hover {
-    background-color: #f8f9fa;
+    background: var(--cdh-surface-muted);
+    border: 1px solid var(--cdh-border);
 }
 
 .input-group .form-control:focus {
     z-index: 3;
 }
 
-.message-item .btn-sm {
-    padding: 0.125rem 0.5rem;
-    font-size: 0.75rem;
-}
-
-@media (max-width: 768px) {
-    .message-item {
-        max-width: 100% !important;
+@media (max-width: 767.98px) {
+    .conversation-view {
+        height: calc(100dvh - var(--cdh-topbar-height) - var(--cdh-bottom-nav-height) - 2rem);
+        min-height: 24rem;
     }
 
-    .conversation-header .btn-group {
-        flex-wrap: wrap;
+    .message-item {
+        max-width: 96%;
     }
 }
 </style>

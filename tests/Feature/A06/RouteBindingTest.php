@@ -72,18 +72,16 @@ test('binds {endpoint} and persists the update on the addressed row', function (
 
     $response = $this->actingAs($staff)->patchJson("/api/telegram/endpoints/{$endpoint->id}", [
         'label' => 'Renombrado',
-        'chat_id' => '999888777',
     ]);
 
     $response->assertOk()
         ->assertJsonPath('id', $endpoint->id)
-        ->assertJsonPath('label', 'Renombrado')
-        ->assertJsonPath('chat_id', '999888777');
+        ->assertJsonPath('label', 'Renombrado');
 
-    // The row addressed by the URL is the row that changed.
+    // The row addressed by the URL is the row that changed (chat_id stays immutable).
     expect($endpoint->fresh())
         ->label->toBe('Renombrado')
-        ->chat_id->toBe('999888777');
+        ->chat_id->toBe('100200300');
 });
 
 test('binds {endpoint} on the test endpoint and queues for that endpoint', function (): void {
@@ -98,7 +96,7 @@ test('binds {endpoint} on the test endpoint and queues for that endpoint', funct
     $response = $this->actingAs($staff)
         ->postJson("/api/telegram/endpoints/{$endpoint->id}/test", ['message' => 'Prueba A06']);
 
-    $response->assertOk()->assertJsonPath('message', 'Mensaje de prueba encolado');
+    $response->assertAccepted();
 
     // The queued job names the endpoint from the URL. If the argument had not
     // been injected there would be no id to pass, so this is the binding proof.

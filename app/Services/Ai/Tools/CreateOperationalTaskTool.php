@@ -53,9 +53,9 @@ final class CreateOperationalTaskTool extends AbstractAiTool
                 'description' => ['type' => ['string', 'null'], 'description' => 'Descripcion de la tarea.'],
                 'assigned_to' => ['type' => 'integer', 'description' => 'Identificador del colega responsable.'],
                 'priority' => [
-                    'type' => 'string',
+                    'type' => ['string', 'null'],
                     'description' => 'Prioridad de la tarea.',
-                    'enum' => array_column(TaskPriority::options(), 'value'),
+                    'enum' => array_merge(array_column(TaskPriority::options(), 'value'), [null]),
                 ],
                 'due_on' => ['type' => ['string', 'null'], 'description' => 'Fecha de vencimiento YYYY-MM-DD.'],
                 'client_id' => ['type' => ['integer', 'null'], 'description' => 'Cliente al que se refiere.'],
@@ -73,13 +73,15 @@ final class CreateOperationalTaskTool extends AbstractAiTool
     {
         $priority = $arguments['priority'] ?? TaskPriority::Normal->value;
 
+        if (! is_string($priority)) {
+            throw new AiToolRejected("El argumento 'priority' debe ser texto válido.");
+        }
+
         return [
             'title' => $this->requireString($arguments, 'title', 200),
             'description' => $this->optionalString($arguments, 'description', 5000),
             'assigned_to' => $this->requireId($arguments, 'assigned_to'),
-            'priority' => is_string($priority)
-                ? $this->requireOneOf(['priority' => $priority], 'priority', array_column(TaskPriority::options(), 'value'))
-                : $priority,
+            'priority' => $this->requireOneOf(['priority' => $priority], 'priority', array_column(TaskPriority::options(), 'value')),
             'due_on' => $this->optionalDate($arguments, 'due_on'),
             'client_id' => $this->optionalId($arguments, 'client_id'),
         ];

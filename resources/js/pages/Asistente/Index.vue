@@ -12,12 +12,14 @@ import SpeakButton from '@/components/assistant/SpeakButton.vue';
 import SuggestionHint from '@/components/assistant/SuggestionHint.vue';
 import TaskPanel from '@/components/assistant/TaskPanel.vue';
 import { useSuggestion } from '@/composables/useSuggestion';
+import { useAiProgress } from '@/composables/useAiProgress';
 import { useAiTasks } from '@/composables/useTasks';
 import { useSuggestionContext } from '@/composables/useSuggestionContext';
 import { useVoice } from '@/composables/useVoice';
 import { useRoute } from 'vue-router';
 import { ai, groupArtifactsByMessage, groupProposalsByMessage, newClientTurnId } from '@/services/ai';
 import { useAuthStore } from '@/stores/auth';
+import { humanizeToolName, proposalEntries } from '@/utils/aiLabels';
 import { readDraft, writeDraft } from '@/utils/drafts';
 
 import type { AiArtifact, AiAttachmentSummary, AiCapabilityAvailability, AiConversationSummary, AiMessagePayload, AiProposal, AiStatusPayload } from '@/services/ai';
@@ -629,7 +631,11 @@ async function removeConversation(conversation: AiConversationSummary): Promise<
     }
 }
 
+let selectSeq = 0;
+
 async function selectConversation(id: number): Promise<void> {
+    const seq = ++selectSeq;
+
     // A draft typed for the thread being left is saved before it is replaced.
     persistDraft();
 
@@ -650,6 +656,10 @@ async function selectConversation(id: number): Promise<void> {
 
     try {
         const payload = await ai.history(id);
+
+        if (seq !== selectSeq) {
+            return;
+        }
 
         const { byMessage, orphan } = groupArtifactsByMessage(payload.artifacts ?? []);
         const { byMessage: proposalsByMessage, orphan: orphanProposalsLoaded } = groupProposalsByMessage(payload.proposals ?? []);
@@ -676,6 +686,10 @@ async function selectConversation(id: number): Promise<void> {
         orphanProposals.value = orphanProposalsLoaded;
         attachments.value = payload.attachments ?? [];
     } catch (e) {
+        if (seq !== selectSeq) {
+            return;
+        }
+
         messages.value = [];
         artifacts.value = [];
         orphanProposals.value = [];
@@ -685,6 +699,10 @@ async function selectConversation(id: number): Promise<void> {
         selectedId.value = null;
         persistSelected();
         error.value = readError(e, 'No fue posible cargar la conversación.');
+    }
+
+    if (seq !== selectSeq) {
+        return;
     }
 
     // The draft this person had for this thread, and the latest turn in view.
@@ -785,8 +803,9 @@ async function send(retry?: AiMessagePayload): Promise<void> {
         );
 
         const turnArtifacts = turn.artifacts ?? [];
+        const hasReply = Boolean(turn.reply && turn.reply.trim() !== '');
 
-        if (turn.reply) {
+        if (hasReply) {
             messages.value = [
                 ...messages.value,
                 {
@@ -807,8 +826,11 @@ async function send(retry?: AiMessagePayload): Promise<void> {
             messages.value = messages.value.map((message) =>
                 isThisTurn(message) ? { ...message, proposals: turn.proposals } : message,
             );
-        } else if (turnArtifacts.length > 0) {
-            // No prose to sit beside: the files go to the collapsed section.
+        }
+
+        // Only move artifacts to the orphan section when there was no reply
+        // bubble to attach them to (prevents duplicating reply artifacts).
+        if (!hasReply && turnArtifacts.length > 0) {
             mergeArtifacts(turnArtifacts);
         }
 
@@ -1014,8 +1036,99 @@ function appendDictation(text: string): void {
     draft.value = draft.value === '' ? spoken : `${draft.value} ${spoken}`;
 }
 
-/** Read one reply aloud. */
-function readAloud(content: string): void {
+/** Whether the background tasks popover/panel is open. Kept closed by default so
+ *  old completed jobs never push the composer below the fold. */
+const tasksOpen = ref(false);
+/** Whether the secondary composer tools menu (+ Adjuntar / Investigar / Generar) is open on mobile. */
+const toolsMenuOpen = ref(false);
+/** Tracks which specific message is currently being read aloud by SpeakButton. */
+const speakingMessageKey = ref<string | null>(null);
+
+const progress = useAiProgress();
+
+const activeTaskCount = computed(() =>
+    tasks.tasks.value.filter((task) => !task.finished).length,
+);
+
+interface StarterPrompt {
+    title: string;
+    subtitle: string;
+    icon: string;
+    prompt: string;
+}
+
+const starterPrompts = computed<StarterPrompt[]>(() => {
+    const items: StarterPrompt[] = [];
+
+    if (auth.can('receivables.view')) {
+        items.push({
+            title: 'Revisar cartera vencida',
+            subtitle: 'Saldos pendientes y clientes prioritarios',
+            icon: 'bi-wallet2',
+            prompt: '¿Qué clientes tienen saldo vencido actualmente y cuánto suma el total?',
+        });
+    }
+
+    if (auth.can('payments.view')) {
+        items.push({
+            title: 'Pagos por conciliar',
+            subtitle: 'Anticipos o pagos sin aplicar a deudas',
+            icon: 'bi-cash-coin',
+            prompt: 'Resúmeme los pagos recientes pendientes por aplicar o conciliar.',
+        });
+    }
+
+    if (auth.can('clients.view')) {
+        items.push({
+            title: 'Resumen del portafolio',
+            subtitle: 'Clientes activos, empresas y alertas',
+            icon: 'bi-people',
+            prompt: 'Dame un resumen claro del portafolio actual de clientes y empresas activas.',
+        });
+    }
+
+    if (auth.can('tasks.create')) {
+        items.push({
+            title: 'Crear tarea operativa',
+            subtitle: 'El asistente propone y tú confirmas',
+            icon: 'bi-check2-square',
+            prompt: 'Ayúdame a crear una tarea operativa de seguimiento para revisar la cartera esta semana.',
+        });
+    }
+
+    if (items.length < 3) {
+        items.push({
+            title: 'Redactar un comunicado',
+            subtitle: 'Correo formal o circular para clientes',
+            icon: 'bi-file-earmark-text',
+            prompt: 'Redacta un correo claro y amable recordando a un cliente la fecha de corte del mes.',
+        });
+    }
+
+    return items.slice(0, 4);
+});
+
+function useStarterPrompt(prompt: string): void {
+    draft.value = prompt;
+    focusComposer();
+}
+
+watch(sending, (isSending) => {
+    if (isSending) {
+        progress.reset();
+        void progress.subscribe();
+    }
+});
+
+function onComposerEnter(): void {
+    if (draft.value.trim() !== '' && !sending.value && !loading.value) {
+        void send();
+    }
+}
+
+/** Read one reply aloud and scope SpeakButton active state to that message. */
+function readAloud(content: string, key: string): void {
+    speakingMessageKey.value = key;
     playback.speak(content);
 }
 
@@ -1032,23 +1145,38 @@ function formatDate(value: string | null): string {
 <template>
     <div class="cdh-ai">
         <header class="cdh-ai__header">
-            <div>
+            <div class="cdh-ai__header-title">
                 <h1 class="cdh-ai__title">Asistente de IA</h1>
-                <p class="cdh-ai__status" :class="{ 'cdh-ai__status--off': !enabled }">{{ availability }}</p>
+                <p class="cdh-ai__status" :class="{ 'cdh-ai__status--off': !enabled }">
+                    <span class="cdh-ai__status-dot" :class="{ 'cdh-ai__status-dot--off': !enabled }" aria-hidden="true" />
+                    {{ availability }}
+                </p>
             </div>
 
-            <!-- Mobile-first: the conversation list is a drawer that opens on
-                 demand, so the chat is the first thing on a phone screen. -->
-            <button
-                type="button"
-                class="cdh-ai__drawer-toggle"
-                :aria-expanded="drawerOpen"
-                aria-controls="cdh-ai-conversations"
-                @click="drawerOpen = !drawerOpen"
-            >
-                <i class="bi bi-chat-square-text" aria-hidden="true" />
-                Conversaciones
-            </button>
+            <div class="cdh-ai__header-actions">
+                <button
+                    type="button"
+                    class="cdh-ai__action-pill"
+                    :aria-expanded="tasksOpen"
+                    @click="tasksOpen = !tasksOpen"
+                >
+                    <i class="bi bi-clock-history" aria-hidden="true" />
+                    <span>Trabajos</span>
+                    <span v-if="activeTaskCount > 0" class="cdh-ai__pill-badge">{{ activeTaskCount }}</span>
+                </button>
+
+                <!-- Mobile/tablet drawer trigger for conversation history. -->
+                <button
+                    type="button"
+                    class="cdh-ai__drawer-toggle"
+                    :aria-expanded="drawerOpen"
+                    aria-controls="cdh-ai-conversations"
+                    @click="drawerOpen = !drawerOpen"
+                >
+                    <i class="bi bi-chat-square-text" aria-hidden="true" />
+                    <span>Conversaciones</span>
+                </button>
+            </div>
         </header>
 
         <AppAlert v-if="error" variant="danger" :title="error" class="mb-3" />
@@ -1069,31 +1197,35 @@ function formatDate(value: string | null): string {
             <AppAlert variant="danger" :title="longRunningError" />
         </div>
 
+        <div v-show="tasksOpen" class="cdh-ai__tasks-drawer mb-3">
+            <TaskPanel :controller="tasks" :conversation-id="selectedId" />
+        </div>
+
         <form
             v-if="briefOpen"
-            class="mb-3 rounded-lg border border-slate-200 p-3"
+            class="cdh-ai__brief-card mb-3"
             data-testid="generate-form"
             @submit.prevent="startGeneration"
         >
-            <div class="mb-2 flex flex-wrap gap-2">
-                <label class="text-xs text-slate-600">
-                    Formato
-                    <select v-model="briefFormat" class="ml-1 rounded border border-slate-300 px-2 py-1" data-testid="generate-format">
+            <div class="cdh-ai__brief-row">
+                <label class="cdh-ai__brief-field">
+                    <span class="cdh-form-label">Formato</span>
+                    <select v-model="briefFormat" class="form-select form-select-sm" data-testid="generate-format">
                         <option value="pdf">PDF</option>
-                        <option value="docx">DOCX</option>
-                        <option value="xlsx">XLSX</option>
+                        <option value="docx">Word (DOCX)</option>
+                        <option value="xlsx">Excel (XLSX)</option>
                         <option value="csv">CSV</option>
                         <option value="md">Markdown</option>
                         <option value="txt">Texto</option>
                     </select>
                 </label>
 
-                <label class="text-xs text-slate-600">
-                    Nombre
+                <label class="cdh-ai__brief-field cdh-ai__brief-field--grow">
+                    <span class="cdh-form-label">Nombre del archivo</span>
                     <input
                         v-model="briefFilename"
                         type="text"
-                        class="ml-1 rounded border border-slate-300 px-2 py-1"
+                        class="form-control form-control-sm"
                         data-testid="generate-filename"
                     />
                 </label>
@@ -1104,22 +1236,17 @@ function formatDate(value: string | null): string {
                 id="cdh-generate-brief"
                 v-model="briefText"
                 rows="3"
-                class="w-full rounded border border-slate-300 p-2 text-sm"
+                class="form-control form-control-sm"
                 placeholder="Describe qué debe contener el documento…"
                 data-testid="generate-brief"
             />
 
-            <div class="mt-2 flex gap-2">
-                <AppButton type="submit" data-testid="generate-submit">Generar</AppButton>
-                <AppButton type="button" variant="link" size="sm" @click="briefOpen = false">Cancelar</AppButton>
+            <div class="mt-2 d-flex flex-wrap gap-2">
+                <AppButton type="submit" size="sm" data-testid="generate-submit">Generar documento</AppButton>
+                <AppButton type="button" variant="secondary" size="sm" @click="briefOpen = false">Cancelar</AppButton>
             </div>
         </form>
 
-        <!--
-            Background work travels inside the conversation column, below the
-            transcript, so on a phone the chat is not pushed off the screen by a
-            task panel. It is the same `tasks` controller either way.
-        -->
         <SuggestionHint
             v-if="hint.hasSuggestion.value && hint.suggestion.value"
             class="mb-3"
@@ -1129,14 +1256,44 @@ function formatDate(value: string | null): string {
             @dismiss="dismissHint"
         />
 
+        <button
+            v-if="drawerOpen"
+            type="button"
+            class="cdh-ai__scrim"
+            aria-label="Cerrar historial de conversaciones"
+            @click="drawerOpen = false"
+        />
+
         <div class="cdh-ai__body">
-            <aside id="cdh-ai-conversations" class="cdh-ai__sidebar" :class="{ 'cdh-ai__sidebar--open': drawerOpen }" aria-label="Conversaciones">
-                <div class="d-flex justify-content-between align-items-center mb-2">
+            <aside
+                id="cdh-ai-conversations"
+                class="cdh-ai__sidebar"
+                :class="{ 'cdh-ai__sidebar--open': drawerOpen }"
+                aria-label="Conversaciones"
+            >
+                <div class="cdh-ai__sidebar-head">
                     <h2 class="cdh-ai__sidebar-title">Conversaciones</h2>
-                    <AppButton variant="link" size="sm" @click="startNewConversation">Nueva</AppButton>
+                    <div class="d-flex align-items-center gap-1">
+                        <AppButton variant="secondary" size="sm" icon="bi-plus-lg" @click="startNewConversation">
+                            Nueva
+                        </AppButton>
+                        <button
+                            type="button"
+                            class="cdh-ai__sidebar-close"
+                            aria-label="Cerrar conversaciones"
+                            @click="drawerOpen = false"
+                        >
+                            <i class="bi bi-x-lg" aria-hidden="true" />
+                        </button>
+                    </div>
                 </div>
 
-                <AppEmptyState v-if="conversations.length === 0" title="Sin conversaciones" icon="bi-chat-square-text" />
+                <AppEmptyState
+                    v-if="conversations.length === 0"
+                    title="Sin conversaciones"
+                    description="Tus consultas aparecerán aquí para retomarlas cuando quieras."
+                    icon="bi-chat-square-text"
+                />
 
                 <ul v-else class="cdh-ai__conversations">
                     <li v-for="conversation in conversations" :key="conversation.id" class="cdh-ai__conversation-row">
@@ -1153,8 +1310,10 @@ function formatDate(value: string | null): string {
                                 data-test="conversation-title-input"
                                 @keydown.esc="cancelRename"
                             />
-                            <AppButton type="submit" size="sm" variant="primary" data-test="conversation-save">Guardar</AppButton>
-                            <AppButton type="button" size="sm" variant="link" @click="cancelRename">Cancelar</AppButton>
+                            <div class="d-flex gap-1 mt-1">
+                                <AppButton type="submit" size="sm" variant="primary" data-test="conversation-save">Guardar</AppButton>
+                                <AppButton type="button" size="sm" variant="secondary" @click="cancelRename">Cancelar</AppButton>
+                            </div>
                         </form>
 
                         <div v-else class="cdh-ai__conversation-item">
@@ -1204,12 +1363,33 @@ function formatDate(value: string | null): string {
                     aria-live="polite"
                     @scroll="onTranscriptScroll"
                 >
-                    <AppEmptyState
-                        v-if="messages.length === 0"
-                        title="Empieza una conversación"
-                        icon="bi-stars"
-                        action-label="Pregunta por la cartera, genera un informe o redacta un documento."
-                    />
+                    <div v-if="messages.length === 0" class="cdh-ai__welcome">
+                        <span class="cdh-ai__welcome-icon" aria-hidden="true">
+                            <i class="bi bi-stars" />
+                        </span>
+                        <h2 class="cdh-ai__welcome-title">¿En qué te ayudo hoy?</h2>
+                        <p class="cdh-ai__welcome-text">
+                            Pregunta por clientes, cartera, pagos o genera informes y documentos. Cualquier cambio en el sistema te pedirá confirmación antes de aplicarse.
+                        </p>
+
+                        <div class="cdh-ai__starters">
+                            <button
+                                v-for="item in starterPrompts"
+                                :key="item.title"
+                                type="button"
+                                class="cdh-ai__starter"
+                                @click="useStarterPrompt(item.prompt)"
+                            >
+                                <span class="cdh-ai__starter-icon" aria-hidden="true">
+                                    <i class="bi" :class="item.icon" />
+                                </span>
+                                <span class="cdh-ai__starter-body">
+                                    <span class="cdh-ai__starter-title">{{ item.title }}</span>
+                                    <span class="cdh-ai__starter-sub">{{ item.subtitle }}</span>
+                                </span>
+                            </button>
+                        </div>
+                    </div>
 
                     <div
                         v-for="(message, index) in messages"
@@ -1220,9 +1400,6 @@ function formatDate(value: string | null): string {
                         <SafeMarkdown v-if="message.role === 'assistant'" :content="message.content" />
                         <p v-else class="cdh-ai__message-body">{{ message.content }}</p>
 
-                        <!-- A failed question is kept in place and can be retried
-                             by its own attempt id; reloading the thread shows the
-                             same state rather than losing what was asked. -->
                         <div
                             v-if="message.role === 'user' && message.status === 'failed'"
                             class="cdh-ai__message-failed"
@@ -1244,21 +1421,22 @@ function formatDate(value: string | null): string {
                             <SpeakButton
                                 v-if="message.role === 'assistant'"
                                 :playback="playback"
-                                @speak="readAloud(message.content)"
+                                :active="speakingMessageKey === messageKey(message, index)"
+                                @speak="readAloud(message.content, messageKey(message, index))"
                             />
                             <p v-if="message.created_at" class="cdh-ai__message-meta">
                                 {{ formatDate(message.created_at) }}
                             </p>
                         </div>
 
-                        <!-- The files this answer produced, right below it. -->
                         <div
                             v-if="message.role === 'assistant' && message.artifacts && message.artifacts.length"
                             class="cdh-ai__message-artifacts"
                         >
                             <ArtifactCard v-for="artifact in message.artifacts" :key="artifact.id" :artifact="artifact" />
                         </div>
-                        <!-- Proposals this question asked for, inline with it. -->
+
+                        <!-- Human-friendly confirmation card for proposed writes. -->
                         <div
                             v-if="message.role === 'user' && message.proposals && message.proposals.length"
                             class="cdh-ai__message-proposals"
@@ -1268,9 +1446,25 @@ function formatDate(value: string | null): string {
                                 :key="proposal.id"
                                 class="cdh-ai__proposal cdh-ai__proposal--inline"
                             >
-                                <p class="cdh-ai__proposal-tool">{{ proposal.tool }}</p>
-                                <pre class="cdh-ai__proposal-args">{{ JSON.stringify(proposal.arguments, null, 2) }}</pre>
-                                <div class="d-flex gap-2">
+                                <p class="cdh-ai__proposal-tool">
+                                    <i class="bi bi-shield-check" aria-hidden="true" />
+                                    <span>{{ humanizeToolName(proposal.tool) }}</span>
+                                </p>
+                                <p class="cdh-ai__proposal-hint">
+                                    Todavía no se ha realizado ningún cambio. Revisa los datos y confirma si deseas aplicarlo.
+                                </p>
+                                <dl v-if="proposalEntries(proposal.arguments).length" class="cdh-ai__proposal-fields">
+                                    <div v-for="entry in proposalEntries(proposal.arguments)" :key="entry.key" class="cdh-ai__proposal-field">
+                                        <dt>{{ entry.label }}</dt>
+                                        <dd>{{ entry.value }}</dd>
+                                    </div>
+                                </dl>
+                                <details class="cdh-ai__proposal-tech">
+                                    <summary>Ver detalle técnico</summary>
+                                    <p class="cdh-mono mb-1">{{ proposal.tool }}</p>
+                                    <pre class="cdh-ai__proposal-args">{{ JSON.stringify(proposal.arguments, null, 2) }}</pre>
+                                </details>
+                                <div class="d-flex flex-wrap gap-2 mt-2">
                                     <AppButton size="sm" @click="confirmProposal(proposal.id)">Confirmar</AppButton>
                                     <AppButton size="sm" variant="secondary" @click="rejectProposal(proposal.id)">Descartar</AppButton>
                                 </div>
@@ -1278,10 +1472,23 @@ function formatDate(value: string | null): string {
                         </div>
                     </div>
 
-                    <p v-if="sending" class="cdh-ai__pending">Consultando…</p>
+                    <!-- Live step-by-step Reverb progress card while waiting. -->
+                    <div v-if="sending" class="cdh-ai__progress-card" role="status" aria-live="polite">
+                        <div class="cdh-ai__progress-head">
+                            <span class="cdh-spinner" aria-hidden="true" />
+                            <span>{{ progress.steps.value[progress.steps.value.length - 1]?.label ?? 'Consultando…' }}</span>
+                        </div>
+                        <ul v-if="progress.steps.value.length > 1" class="cdh-ai__progress-steps">
+                            <li
+                                v-for="(step, idx) in progress.steps.value.slice(0, -1)"
+                                :key="`${step.step}-${idx}`"
+                            >
+                                <i class="bi bi-check2" aria-hidden="true" />
+                                <span>{{ step.label }}</span>
+                            </li>
+                        </ul>
+                    </div>
 
-                    <!-- Work already queued for this thread, shown where the
-                         question was asked rather than only in the panel above. -->
                     <div v-if="inlineTasks.length" class="cdh-ai__inline-tasks" data-testid="inline-tasks">
                         <div v-for="task in inlineTasks" :key="task.id" class="cdh-ai__inline-task">
                             <span class="cdh-spinner" aria-hidden="true" />
@@ -1291,34 +1498,40 @@ function formatDate(value: string | null): string {
                     </div>
                 </div>
 
-                <!-- Files with no reply to sit beside — a background task's output,
-                     or a proposal-only turn. Collapsed so the transcript stays the
-                     transcript. -->
                 <details v-if="artifacts.length > 0" class="cdh-ai__artifacts" data-testid="artifacts">
                     <summary class="cdh-ai__artifacts-title">Archivos anteriores ({{ artifacts.length }})</summary>
                     <ArtifactCard v-for="artifact in artifacts" :key="artifact.id" :artifact="artifact" />
                 </details>
 
-                <!-- Proposals with no message to sit beside (created before this migration). -->
                 <details v-if="orphanProposals.length > 0" class="cdh-ai__proposals" data-testid="orphan-proposals">
-                    <summary class="cdh-ai__proposals-title">Propuestas anteriores ({{ orphanProposals.length }})</summary>
+                    <summary class="cdh-ai__proposals-title">Propuestas pendientes ({{ orphanProposals.length }})</summary>
                     <div
                         v-for="proposal in orphanProposals"
                         :key="proposal.id"
                         class="cdh-ai__proposal"
                     >
-                        <p class="cdh-ai__proposal-tool">{{ proposal.tool }}</p>
-                        <pre class="cdh-ai__proposal-args">{{ JSON.stringify(proposal.arguments, null, 2) }}</pre>
-                        <div class="d-flex gap-2">
+                        <p class="cdh-ai__proposal-tool">
+                            <i class="bi bi-shield-check" aria-hidden="true" />
+                            <span>{{ humanizeToolName(proposal.tool) }}</span>
+                        </p>
+                        <dl v-if="proposalEntries(proposal.arguments).length" class="cdh-ai__proposal-fields">
+                            <div v-for="entry in proposalEntries(proposal.arguments)" :key="entry.key" class="cdh-ai__proposal-field">
+                                <dt>{{ entry.label }}</dt>
+                                <dd>{{ entry.value }}</dd>
+                            </div>
+                        </dl>
+                        <details class="cdh-ai__proposal-tech">
+                            <summary>Ver detalle técnico</summary>
+                            <p class="cdh-mono mb-1">{{ proposal.tool }}</p>
+                            <pre class="cdh-ai__proposal-args">{{ JSON.stringify(proposal.arguments, null, 2) }}</pre>
+                        </details>
+                        <div class="d-flex flex-wrap gap-2 mt-2">
                             <AppButton size="sm" @click="confirmProposal(proposal.id)">Confirmar</AppButton>
                             <AppButton size="sm" variant="secondary" @click="rejectProposal(proposal.id)">Descartar</AppButton>
                         </div>
                     </div>
                 </details>
 
-                <!-- Files the person attached. Restored from the server rather
-                     than from memory, so a thread that was given a spreadsheet
-                     still shows it after a reload or on another device. -->
                 <div v-if="attachments.length > 0" class="cdh-ai__attachments" data-testid="attachments">
                     <h3 class="cdh-ai__artifacts-title">Adjuntos</h3>
                     <ul>
@@ -1331,10 +1544,6 @@ function formatDate(value: string | null): string {
                     </ul>
                 </div>
 
-                <!-- Background work, kept below the conversation rather than
-                     above it, so on a phone the first thing seen is the chat. -->
-                <TaskPanel class="cdh-ai__tasks" :controller="tasks" :conversation-id="selectedId" />
-
                 <div v-if="sources.length > 0" class="cdh-ai__sources">
                     <h3 class="cdh-ai__sources-title">Fuentes</h3>
                     <ul>
@@ -1346,26 +1555,42 @@ function formatDate(value: string | null): string {
                 </div>
 
                 <form class="cdh-ai__composer" @submit.prevent="send()">
-                    <label for="cdh-ai-input" class="visually-hidden">Mensaje para el asistente</label>
-                    <textarea
-                        id="cdh-ai-input"
-                        v-model="draft"
-                        class="cdh-ai__input"
-                        rows="3"
-                        placeholder="Escribe tu consulta…"
-                        :disabled="sending || loading"
-                    />
-                    <div class="cdh-ai__composer-tools">
+                    <div class="cdh-ai__composer-row">
                         <AttachmentPicker
                             :busy="uploading"
                             :disabled="sending || loading"
                             @choose="attachFile"
                         />
 
+                        <label for="cdh-ai-input" class="visually-hidden">Mensaje para el asistente</label>
+                        <textarea
+                            id="cdh-ai-input"
+                            v-model="draft"
+                            class="cdh-ai__input"
+                            rows="1"
+                            placeholder="Escribe tu consulta…"
+                            :disabled="sending || loading"
+                            @keydown.enter.exact.prevent="onComposerEnter"
+                        />
+
+                        <MicButton :dictation="dictation" @send="appendDictation" />
+
+                        <AppButton
+                            type="submit"
+                            :busy="sending"
+                            :disabled="draft.trim() === ''"
+                            class="cdh-ai__send"
+                        >
+                            Enviar
+                        </AppButton>
+                    </div>
+
+                    <div class="cdh-ai__composer-tools" :class="{ 'cdh-ai__composer-tools--open': toolsMenuOpen }">
                         <AppButton
                             type="button"
-                            variant="link"
+                            variant="ghost"
                             size="sm"
+                            icon="bi-search"
                             :disabled="sending || loading"
                             data-testid="research-button"
                             @click="startResearch"
@@ -1375,8 +1600,9 @@ function formatDate(value: string | null): string {
 
                         <AppButton
                             type="button"
-                            variant="link"
+                            variant="ghost"
                             size="sm"
+                            icon="bi-file-earmark-plus"
                             :disabled="sending || loading"
                             data-testid="generate-button"
                             @click="briefOpen = !briefOpen"
@@ -1384,10 +1610,6 @@ function formatDate(value: string | null): string {
                             Generar documento
                         </AppButton>
                     </div>
-
-                    <MicButton :dictation="dictation" @send="appendDictation" />
-
-                    <AppButton type="submit" :busy="sending" :disabled="draft.trim() === ''">Enviar</AppButton>
                 </form>
             </section>
         </div>
@@ -1396,61 +1618,186 @@ function formatDate(value: string | null): string {
 
 <style scoped>
 .cdh-ai {
+    display: flex;
+    flex-direction: column;
+    min-height: calc(100dvh - var(--cdh-topbar-height) - 3.5rem);
     overflow-x: hidden;
 }
 
 .cdh-ai__header {
-    margin-bottom: var(--cdh-space-4);
+    flex: none;
+    margin-bottom: var(--cdh-space-3);
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     gap: var(--cdh-space-3);
     flex-wrap: wrap;
 }
 
+.cdh-ai__header-title {
+    min-width: 0;
+}
+
+.cdh-ai__header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.cdh-ai__action-pill,
 .cdh-ai__drawer-toggle {
     display: inline-flex;
     align-items: center;
-    gap: 0.35rem;
-    padding: 0.4rem 0.7rem;
+    gap: 0.4rem;
+    min-height: 2.375rem;
+    padding: 0.4rem 0.8rem;
     border: 1px solid var(--cdh-border);
-    border-radius: var(--cdh-radius-md, 0.375rem);
+    border-radius: var(--cdh-radius);
     background: var(--cdh-surface);
-    color: inherit;
+    color: var(--cdh-text);
     font: inherit;
-    font-size: 0.8125rem;
+    font-size: var(--cdh-font-size-sm);
+    font-weight: var(--cdh-font-weight-medium);
+    cursor: pointer;
+    box-shadow: var(--cdh-shadow-xs);
+    transition: border-color var(--cdh-transition-fast), background-color var(--cdh-transition-fast);
+}
+
+.cdh-ai__action-pill:hover,
+.cdh-ai__drawer-toggle:hover {
+    border-color: var(--cdh-primary-border);
+    background: var(--cdh-surface-muted);
+}
+
+.cdh-ai__pill-badge {
+    display: inline-grid;
+    place-items: center;
+    min-width: 1.25rem;
+    height: 1.25rem;
+    padding: 0 0.35rem;
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: #fff;
+    background: var(--cdh-primary-interactive);
+    border-radius: 999px;
 }
 
 .cdh-ai__title {
-    font-size: 1.25rem;
-    font-weight: 600;
+    font-size: var(--cdh-font-size-xl);
+    font-weight: var(--cdh-font-weight-semibold);
     margin: 0;
 }
 
 .cdh-ai__status {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
     color: var(--cdh-text-muted);
-    font-size: 0.875rem;
-    margin: 0.25rem 0 0;
+    font-size: var(--cdh-font-size-sm);
+    margin: 0.2rem 0 0;
+}
+
+.cdh-ai__status-dot {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: var(--cdh-success);
+    flex: none;
+}
+
+.cdh-ai__status-dot--off {
+    background: var(--cdh-warning);
 }
 
 .cdh-ai__status--off {
-    color: var(--cdh-warning, #b45309);
+    color: var(--cdh-warning);
+}
+
+.cdh-ai__tasks-drawer {
+    max-height: 22rem;
+    overflow-y: auto;
+    border-radius: var(--cdh-radius-lg);
+}
+
+.cdh-ai__brief-card {
+    background: var(--cdh-surface);
+    border: 1px solid var(--cdh-border);
+    border-radius: var(--cdh-radius-lg);
+    padding: var(--cdh-space-4);
+    box-shadow: var(--cdh-shadow-xs);
+}
+
+.cdh-ai__brief-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+}
+
+.cdh-ai__brief-field {
+    display: flex;
+    flex-direction: column;
+    min-width: 9rem;
+    margin: 0;
+}
+
+.cdh-ai__brief-field--grow {
+    flex: 1 1 14rem;
+}
+
+.cdh-ai__scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 1050;
+    background: rgba(8, 28, 48, 0.5);
+    backdrop-filter: blur(2px);
+    border: 0;
 }
 
 .cdh-ai__body {
+    flex: 1 1 auto;
     display: grid;
     gap: var(--cdh-space-4);
     grid-template-columns: 1fr;
+    min-height: 0;
+}
+
+.cdh-ai__sidebar-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding-bottom: 0.75rem;
+    margin-bottom: 0.75rem;
+    border-bottom: 1px solid var(--cdh-border);
+}
+
+.cdh-ai__sidebar-close {
+    display: inline-grid;
+    place-items: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    border: 0;
+    border-radius: var(--cdh-radius);
+    background: transparent;
+    color: var(--cdh-text-muted);
+    cursor: pointer;
+}
+
+.cdh-ai__sidebar-close:hover {
+    background: var(--cdh-surface-sunken);
+    color: var(--cdh-text);
 }
 
 .cdh-ai__sidebar-title,
 .cdh-ai__sources-title,
 .cdh-ai__artifacts-title,
 .cdh-ai__proposals-title {
-    font-size: 0.875rem;
-    font-weight: 600;
+    font-size: var(--cdh-font-size-xs);
+    font-weight: var(--cdh-font-weight-semibold);
     text-transform: uppercase;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.05em;
     color: var(--cdh-text-muted);
     margin: 0;
 }
@@ -1461,46 +1808,104 @@ function formatDate(value: string | null): string {
     padding: 0;
     display: flex;
     flex-direction: column;
+    gap: 0.35rem;
+}
+
+.cdh-ai__conversation-item {
+    display: flex;
+    align-items: stretch;
     gap: 0.25rem;
 }
 
 .cdh-ai__conversation {
+    flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 0.125rem;
-    width: 100%;
+    gap: 0.15rem;
     text-align: left;
-    padding: 0.5rem 0.75rem;
-    border: 1px solid var(--cdh-border);
-    border-radius: var(--cdh-radius-md, 0.375rem);
-    background: var(--cdh-surface);
+    padding: 0.55rem 0.75rem;
+    border: 1px solid transparent;
+    border-radius: var(--cdh-radius);
+    background: transparent;
     color: inherit;
+    cursor: pointer;
+    transition: background-color var(--cdh-transition-fast), border-color var(--cdh-transition-fast);
+}
+
+.cdh-ai__conversation:hover {
+    background: var(--cdh-surface-muted);
+    border-color: var(--cdh-border);
 }
 
 .cdh-ai__conversation--active {
-    border-color: var(--cdh-primary);
-    background: var(--cdh-surface-sunken);
+    border-color: var(--cdh-primary-border);
+    background: var(--cdh-primary-subtle);
 }
 
 .cdh-ai__conversation-title {
-    font-size: 0.875rem;
+    font-size: var(--cdh-font-size-sm);
+    font-weight: var(--cdh-font-weight-medium);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
 .cdh-ai__conversation-date {
-    font-size: 0.75rem;
+    font-size: 0.7rem;
     color: var(--cdh-text-muted);
 }
 
-/* Mobile-first: the conversation list is hidden until the drawer is opened. */
+.cdh-ai__conversation-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.125rem;
+}
+
+.cdh-ai__conversation-action {
+    display: inline-grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    border: 0;
+    border-radius: var(--cdh-radius-sm);
+    background: transparent;
+    color: var(--cdh-text-subtle);
+    cursor: pointer;
+}
+
+.cdh-ai__conversation-action:hover {
+    background: var(--cdh-surface-sunken);
+    color: var(--cdh-text);
+}
+
+.cdh-ai__conversation-action--danger:hover {
+    background: var(--cdh-danger-subtle);
+    color: var(--cdh-danger);
+}
+
+/* Mobile/tablet slide-over drawer for conversations. */
 .cdh-ai__sidebar {
     display: none;
+    background: var(--cdh-surface);
+    border: 1px solid var(--cdh-border);
+    border-radius: var(--cdh-radius-lg);
+    padding: var(--cdh-space-4);
 }
 
 .cdh-ai__sidebar--open {
-    display: block;
+    display: flex;
+    flex-direction: column;
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 1055;
+    width: min(20rem, 88vw);
+    border-radius: 0;
+    border: 0;
+    box-shadow: var(--cdh-shadow-lg);
+    overflow-y: auto;
+    padding-top: calc(var(--cdh-space-4) + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(var(--cdh-space-4) + env(safe-area-inset-bottom, 0px));
 }
 
 .cdh-ai__main {
@@ -1508,39 +1913,136 @@ function formatDate(value: string | null): string {
     flex-direction: column;
     gap: var(--cdh-space-3);
     min-width: 0;
+    min-height: 0;
 }
 
 .cdh-ai__transcript {
+    flex: 1 1 auto;
+    min-height: 18rem;
+    max-height: calc(100dvh - var(--cdh-topbar-height) - 15rem);
     border: 1px solid var(--cdh-border);
-    border-radius: var(--cdh-radius-lg, 0.5rem);
+    border-radius: var(--cdh-radius-lg);
     background: var(--cdh-surface);
-    padding: var(--cdh-space-4);
+    box-shadow: var(--cdh-shadow-xs);
+    padding: var(--cdh-space-5);
     display: flex;
     flex-direction: column;
     gap: var(--cdh-space-3);
-    /* Bounded so a long transcript scrolls inside the panel instead of
-       pushing the composer off a mobile viewport. */
-    max-height: min(60vh, 32rem);
     overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+.cdh-ai__welcome {
+    margin: auto;
+    max-width: 40rem;
+    width: 100%;
+    text-align: center;
+    padding: var(--cdh-space-4) var(--cdh-space-2);
+}
+
+.cdh-ai__welcome-icon {
+    display: inline-grid;
+    place-items: center;
+    width: 3.25rem;
+    height: 3.25rem;
+    margin-bottom: 0.75rem;
+    border-radius: 50%;
+    background: var(--cdh-primary-subtle);
+    border: 1px solid var(--cdh-primary-border);
+    color: var(--cdh-primary-interactive);
+    font-size: 1.4rem;
+}
+
+.cdh-ai__welcome-title {
+    font-size: var(--cdh-font-size-xl);
+    font-weight: var(--cdh-font-weight-semibold);
+    margin: 0 0 0.4rem;
+}
+
+.cdh-ai__welcome-text {
+    font-size: var(--cdh-font-size-sm);
+    color: var(--cdh-text-muted);
+    margin: 0 auto 1.25rem;
+    max-width: 32rem;
+}
+
+.cdh-ai__starters {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+    gap: 0.75rem;
+    text-align: left;
+}
+
+.cdh-ai__starter {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    padding: 0.85rem 1rem;
+    background: var(--cdh-surface-muted);
+    border: 1px solid var(--cdh-border);
+    border-radius: var(--cdh-radius-lg);
+    color: var(--cdh-text);
+    cursor: pointer;
+    transition: border-color var(--cdh-transition-fast), background-color var(--cdh-transition-fast), transform var(--cdh-transition-fast);
+}
+
+.cdh-ai__starter:hover,
+.cdh-ai__starter:focus-visible {
+    background: var(--cdh-primary-subtle);
+    border-color: var(--cdh-primary-border);
+    transform: translateY(-1px);
+}
+
+.cdh-ai__starter-icon {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 2.15rem;
+    height: 2.15rem;
+    border-radius: var(--cdh-radius);
+    background: var(--cdh-surface);
+    color: var(--cdh-primary-interactive);
+    border: 1px solid var(--cdh-border);
+    font-size: 1rem;
+}
+
+.cdh-ai__starter-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    min-width: 0;
+}
+
+.cdh-ai__starter-title {
+    font-size: var(--cdh-font-size-sm);
+    font-weight: var(--cdh-font-weight-semibold);
+}
+
+.cdh-ai__starter-sub {
+    font-size: var(--cdh-font-size-xs);
+    color: var(--cdh-text-muted);
 }
 
 .cdh-ai__message {
-    max-width: 85%;
+    max-width: 82%;
     min-width: 0;
-    padding: 0.625rem 0.875rem;
-    border-radius: var(--cdh-radius-lg, 0.5rem);
+    padding: 0.75rem 1rem;
+    border-radius: var(--cdh-radius-lg);
     overflow-wrap: anywhere;
 }
 
 .cdh-ai__message--user {
     align-self: flex-end;
-    background: var(--cdh-primary);
+    background: var(--cdh-primary-interactive);
     color: #fff;
+    border-bottom-right-radius: 4px;
 }
 
 .cdh-ai__message--assistant {
     align-self: flex-start;
-    background: var(--cdh-surface-sunken);
+    background: var(--cdh-surface-muted);
+    border: 1px solid var(--cdh-border);
+    border-bottom-left-radius: 4px;
 }
 
 .cdh-ai__message-body {
@@ -1551,35 +2053,71 @@ function formatDate(value: string | null): string {
 
 .cdh-ai__message-meta {
     margin: 0.25rem 0 0;
-    font-size: 0.6875rem;
+    font-size: 0.7rem;
     opacity: 0.75;
 }
 
-/* Files generated by an answer, shown under it. */
 .cdh-ai__message-artifacts {
     display: flex;
     flex-direction: column;
     gap: 0.4rem;
-    margin-top: 0.4rem;
+    margin-top: 0.5rem;
 }
 
-.cdh-ai__artifacts > summary {
-    cursor: pointer;
+.cdh-ai__progress-card {
+    align-self: flex-start;
+    max-width: 24rem;
+    padding: 0.75rem 1rem;
+    border-radius: var(--cdh-radius-lg);
+    background: var(--cdh-primary-subtle);
+    border: 1px solid var(--cdh-primary-border);
+    color: var(--cdh-text);
+    font-size: var(--cdh-font-size-sm);
 }
 
-.cdh-ai__pending {
-    margin: 0;
+.cdh-ai__progress-head {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    font-weight: var(--cdh-font-weight-medium);
+    color: var(--cdh-primary-active);
+}
+
+.cdh-ai__progress-steps {
+    list-style: none;
+    margin: 0.5rem 0 0;
+    padding: 0.4rem 0 0;
+    border-top: 1px dashed var(--cdh-primary-border);
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: var(--cdh-font-size-xs);
     color: var(--cdh-text-muted);
-    font-size: 0.875rem;
+}
+
+.cdh-ai__progress-steps li {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.cdh-ai__progress-steps i {
+    color: var(--cdh-success);
 }
 
 .cdh-ai__sources,
 .cdh-ai__artifacts,
 .cdh-ai__attachments,
 .cdh-ai__proposals {
+    background: var(--cdh-surface);
     border: 1px solid var(--cdh-border);
-    border-radius: var(--cdh-radius-lg, 0.5rem);
+    border-radius: var(--cdh-radius-lg);
     padding: var(--cdh-space-3);
+}
+
+.cdh-ai__artifacts > summary,
+.cdh-ai__proposals > summary {
+    cursor: pointer;
 }
 
 .cdh-ai__attachments ul {
@@ -1609,16 +2147,6 @@ function formatDate(value: string | null): string {
     flex: 0 0 auto;
     color: var(--cdh-text-muted);
     font-size: 0.75rem;
-}
-
-.cdh-ai__tasks {
-    margin-top: var(--cdh-space-2);
-}
-
-.cdh-ai__artifacts {
-    display: flex;
-    flex-direction: column;
-    gap: 0.4rem;
 }
 
 .cdh-ai__inline-tasks {
@@ -1665,50 +2193,142 @@ function formatDate(value: string | null): string {
     font-size: 0.75rem;
 }
 
-.cdh-ai__proposals-note {
-    margin: 0.25rem 0 0.75rem;
-    font-size: 0.8125rem;
-    color: var(--cdh-text-muted);
-}
-
 .cdh-ai__proposal {
-    border: 1px solid var(--cdh-border);
-    border-radius: var(--cdh-radius-md, 0.375rem);
-    padding: 0.75rem;
+    margin-top: 0.5rem;
+    border: 1px solid #f0c36d;
+    background: var(--cdh-warning-subtle);
+    color: var(--cdh-text);
+    border-radius: var(--cdh-radius-lg);
+    padding: 0.85rem 1rem;
+    text-align: left;
 }
 
 .cdh-ai__proposal-tool {
-    margin: 0 0 0.375rem;
-    font-weight: 600;
-    font-size: 0.875rem;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    margin: 0 0 0.25rem;
+    font-weight: var(--cdh-font-weight-semibold);
+    font-size: var(--cdh-font-size-base);
+    color: var(--cdh-warning);
+}
+
+.cdh-ai__proposal-hint {
+    margin: 0 0 0.6rem;
+    font-size: var(--cdh-font-size-xs);
+    color: var(--cdh-text-muted);
+}
+
+.cdh-ai__proposal-fields {
+    margin: 0 0 0.6rem;
+    padding: 0.5rem 0.75rem;
+    background: var(--cdh-surface);
+    border: 1px solid rgba(154, 103, 0, 0.18);
+    border-radius: var(--cdh-radius);
+    display: grid;
+    gap: 0.35rem;
+}
+
+.cdh-ai__proposal-field {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.5rem;
+    font-size: var(--cdh-font-size-xs);
+}
+
+.cdh-ai__proposal-field dt {
+    font-weight: var(--cdh-font-weight-semibold);
+    color: var(--cdh-text-muted);
+    margin: 0;
+}
+
+.cdh-ai__proposal-field dd {
+    margin: 0;
+    color: var(--cdh-text);
+}
+
+.cdh-ai__proposal-tech {
+    font-size: var(--cdh-font-size-xs);
+    color: var(--cdh-text-muted);
+    margin-bottom: 0.35rem;
+}
+
+.cdh-ai__proposal-tech > summary {
+    cursor: pointer;
 }
 
 .cdh-ai__proposal-args {
-    margin: 0 0 0.5rem;
-    font-size: 0.75rem;
-    max-height: 12rem;
+    margin: 0.35rem 0 0;
+    font-size: 0.72rem;
+    max-height: 10rem;
     overflow: auto;
+    padding: 0.5rem;
+    background: var(--cdh-surface);
+    border-radius: var(--cdh-radius-sm);
+}
+
+.cdh-ai__composer {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    background: var(--cdh-surface);
+    border: 1px solid var(--cdh-border);
+    border-radius: var(--cdh-radius-lg);
+    padding: 0.65rem 0.75rem;
+    box-shadow: var(--cdh-shadow-sm);
+}
+
+.cdh-ai__composer-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 0.5rem;
 }
 
 .cdh-ai__composer-tools {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.35rem;
     flex-wrap: wrap;
+    padding-top: 0.35rem;
+    border-top: 1px solid var(--cdh-border);
 }
 
-.cdh-ai__composer {
-    display: flex;
-    gap: var(--cdh-space-2);
-    align-items: flex-start;
-    flex-wrap: wrap;
-    /* Always within reach on a phone: the composer sticks to the bottom of the
-       viewport once it would otherwise scroll away. */
-    position: sticky;
-    bottom: 0;
-    z-index: 2;
-    background: var(--cdh-surface);
-    padding-bottom: calc(var(--cdh-space-2) + env(safe-area-inset-bottom, 0px));
+.cdh-ai__input {
+    flex: 1;
+    min-width: 0;
+    min-height: 2.5rem;
+    max-height: 8rem;
+    border: 1px solid var(--cdh-border);
+    border-radius: var(--cdh-radius);
+    padding: 0.55rem 0.75rem;
+    font: inherit;
+    line-height: 1.4;
+    resize: none;
+}
+
+.cdh-ai__input:focus {
+    outline: none;
+    border-color: var(--cdh-primary-interactive);
+    box-shadow: var(--cdh-focus-ring);
+}
+
+.cdh-ai__send {
+    flex: none;
+    background: var(--cdh-primary-interactive);
+    color: #fff;
+    border-color: var(--cdh-primary-interactive);
+    font-weight: var(--cdh-font-weight-semibold);
+}
+
+.cdh-ai__send:hover:not(:disabled) {
+    background: var(--cdh-primary-hover);
+    border-color: var(--cdh-primary-hover);
+    color: #fff;
+}
+
+.cdh-ai__send:disabled {
+    opacity: 0.55;
 }
 
 .cdh-ai__message-failed {
@@ -1717,76 +2337,71 @@ function formatDate(value: string | null): string {
     justify-content: flex-end;
     flex-wrap: wrap;
     gap: var(--cdh-space-2);
-    margin-top: var(--cdh-space-1);
+    margin-top: var(--cdh-space-2);
+    padding: 0.45rem 0.65rem;
+    border-radius: var(--cdh-radius);
+    background: rgba(255, 255, 255, 0.92);
 }
 
 .cdh-ai__message-error {
     margin: 0;
     font-size: 0.8125rem;
-    color: var(--cdh-danger, #b42318);
+    color: var(--cdh-danger);
 }
 
 .cdh-ai__message-tools {
     display: flex;
     align-items: center;
     gap: var(--cdh-space-2);
-    margin-top: var(--cdh-space-1);
+    margin-top: var(--cdh-space-2);
 }
 
 .cdh-ai__message-tools .cdh-ai__message-meta {
     margin: 0;
 }
 
-.cdh-ai__input {
-    flex: 1;
-    min-width: 0;
-    border: 1px solid var(--cdh-border);
-    border-radius: var(--cdh-radius-md, 0.375rem);
-    padding: 0.625rem 0.75rem;
-    font: inherit;
-    resize: vertical;
-}
-
-/* The sidebar becomes a column above the transcript rather than disappearing:
-   the conversation switcher is how a returning user resumes their work. */
 @media (min-width: 992px) {
     .cdh-ai__body {
-        grid-template-columns: 16rem 1fr;
+        grid-template-columns: 17.5rem 1fr;
     }
 
-    /* The drawer toggle is a mobile affordance; on desktop the sidebar is a
-       permanent column. */
-    .cdh-ai__drawer-toggle {
+    .cdh-ai__drawer-toggle,
+    .cdh-ai__sidebar-close {
         display: none;
     }
 
     .cdh-ai__sidebar {
-        display: block;
-        max-height: min(60vh, 32rem);
+        display: flex;
+        flex-direction: column;
+        max-height: calc(100dvh - var(--cdh-topbar-height) - 9.5rem);
         overflow-y: auto;
+        box-shadow: var(--cdh-shadow-xs);
     }
 }
 
-/* Small phones — 360 to 430 CSS pixels. The transcript is where a long answer
-   lands, so it gets the space back that padding was taking, and the composer
-   stops wrapping into a column narrower than a word. */
-@media (max-width: 430px) {
+@media (max-width: 767.98px) {
+    .cdh-ai {
+        min-height: calc(100dvh - var(--cdh-topbar-height) - var(--cdh-bottom-nav-height) - 2.5rem);
+    }
+
     .cdh-ai__transcript {
         padding: var(--cdh-space-3);
+        min-height: 12rem;
+        max-height: calc(100dvh - var(--cdh-topbar-height) - var(--cdh-bottom-nav-height) - 18.5rem);
     }
 
     .cdh-ai__message {
-        max-width: 94%;
-        padding: 0.5rem 0.65rem;
+        max-width: 92%;
+        padding: 0.6rem 0.8rem;
     }
 
-    .cdh-ai__composer {
-        flex-direction: column;
-        align-items: stretch;
-    }
-
-    .cdh-ai__composer .cdh-ai__input {
-        width: 100%;
+    .cdh-ai__input {
+        font-size: 1rem;
+        padding: 0.45rem 0.65rem;
+        line-height: 1.3;
+        min-height: 2.75rem;
+        white-space: normal;
+        overflow-y: auto;
     }
 }
 </style>

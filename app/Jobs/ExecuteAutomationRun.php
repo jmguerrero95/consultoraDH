@@ -103,6 +103,10 @@ class ExecuteAutomationRun implements ShouldQueue
         }
 
         foreach ($run->rule->actions as $action) {
+            if (! $action->active) {
+                continue;
+            }
+
             $actionRun = AutomationActionRun::firstOrCreate(
                 ['automation_run_id' => $run->id, 'automation_action_id' => $action->id],
                 ['status' => 'pending', 'started_at' => now()]
@@ -528,7 +532,9 @@ class ExecuteAutomationRun implements ShouldQueue
             throw new \InvalidArgumentException('Telegram endpoint not found or disabled');
         }
 
-        SendTelegramMessage::dispatch($endpointId, $message, null, $actionRun->id);
+        $escaped = htmlspecialchars((string) $message, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8');
+
+        SendTelegramMessage::dispatch($endpointId, $escaped, null, $actionRun->id);
     }
 
     /**
@@ -621,7 +627,7 @@ class ExecuteAutomationRun implements ShouldQueue
         // Log for now; could be extended to actual admin notifications
         Log::warning($message, [
             'run_id' => $run->id,
-            'rule_id' => $run->rule_id,
+            'rule_id' => $run->automation_rule_id,
             'rule_name' => $run->rule->name ?? 'unknown',
         ]);
     }

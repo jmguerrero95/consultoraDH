@@ -44,6 +44,11 @@ class SupportReadStateUpdated implements AuditableEvent, ShouldBroadcast, Subjec
         ];
     }
 
+    public function broadcastAs(): string
+    {
+        return 'read.updated';
+    }
+
     public function broadcastWith(): array
     {
         return [

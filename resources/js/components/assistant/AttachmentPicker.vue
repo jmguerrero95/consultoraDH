@@ -75,7 +75,7 @@ function onChange(event: Event): void {
                 @change="onChange"
             />
 
-            <span aria-hidden="true">📎</span>
+            <i class="bi bi-paperclip" aria-hidden="true" />
         </label>
 
         <span v-if="chosen" class="cdh-attach__name" data-testid="attachment-name">{{ chosen.name }}</span>
@@ -96,12 +96,20 @@ function onChange(event: Event): void {
     justify-content: center;
     width: 2.5rem;
     height: 2.5rem;
-    /* A real target on a phone: 40px is the smallest comfortable tap. */
-    border: 1px solid #cbd5e1;
-    border-radius: 0.5rem;
+    border: 1px solid var(--cdh-border-strong, #c5d0dc);
+    border-radius: var(--cdh-radius, 8px);
     cursor: pointer;
-    background: #fff;
+    background: var(--cdh-surface, #fff);
+    color: var(--cdh-text-muted, #5b6b7a);
+    font-size: 1.05rem;
     flex: 0 0 auto;
+    transition: border-color var(--cdh-transition-fast), color var(--cdh-transition-fast), background-color var(--cdh-transition-fast);
+}
+
+.cdh-attach__label:hover:not(.cdh-attach__label--disabled) {
+    border-color: var(--cdh-primary-interactive, #0273c7);
+    color: var(--cdh-primary-interactive, #0273c7);
+    background: var(--cdh-primary-subtle, #eaf7ff);
 }
 
 .cdh-attach__label--disabled {
@@ -121,14 +129,14 @@ function onChange(event: Event): void {
     border: 0;
 }
 
-.cdh-attach__input:focus-visible + span {
-    outline: 2px solid #4f46e5;
+.cdh-attach__input:focus-visible + i {
+    outline: 2px solid var(--cdh-primary-interactive, #0273c7);
     outline-offset: 2px;
 }
 
 .cdh-attach__name {
     font-size: 0.75rem;
-    color: #475569;
+    color: var(--cdh-text-muted, #5b6b7a);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

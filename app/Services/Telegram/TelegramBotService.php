@@ -6,10 +6,13 @@ namespace App\Services\Telegram;
 
 use App\Domain\Audit\AuditAction;
 use App\Domain\Audit\AuditRecorder;
+use App\Domain\Operations\Actions\CompleteTask;
+use App\Domain\Operations\OperationNotApplicable;
 use App\Domain\Operations\TaskAssignee;
 use App\Domain\Operations\TaskPriority;
 use App\Domain\Operations\TaskStatus;
 use App\Domain\Users\UserStatus;
+use App\Models\AiArtifact;
 use App\Models\AiConversation;
 use App\Models\ClientDocument;
 use App\Models\OperationalTask;
@@ -76,7 +79,33 @@ final class TelegramBotService
         private readonly AiAssistantService $assistant,
         private readonly AuditRecorder $audit,
         private readonly IntegrationConfig $integrations,
+        private readonly CompleteTask $completer,
     ) {}
+
+    /**
+     * Canonical command list registered with Telegram's `setMyCommands` so
+     * staff see autocomplete suggestions right inside the chat bar.
+     *
+     * @return list<array{command: string, description: string}>
+     */
+    public static function botCommands(): array
+    {
+        return [
+            ['command' => 'resumen', 'description' => 'Resumen operativo del día'],
+            ['command' => 'tareas', 'description' => 'Ver y gestionar tareas pendientes'],
+            ['command' => 'recordatorios', 'description' => 'Ver recordatorios programados'],
+            ['command' => 'soporte', 'description' => 'Ver conversaciones de soporte abiertas'],
+            ['command' => 'cartera', 'description' => 'Resumen de cartera vencida'],
+            ['command' => 'planillas', 'description' => 'Estado de planillas del mes'],
+            ['command' => 'clientes', 'description' => 'Buscar clientes por nombre o documento'],
+            ['command' => 'documentos', 'description' => 'Consultar o descargar documentos'],
+            ['command' => 'tarea', 'description' => 'Proponer una nueva tarea'],
+            ['command' => 'recordar', 'description' => 'Proponer un recordatorio con fecha y hora'],
+            ['command' => 'nuevo', 'description' => 'Iniciar un nuevo hilo con el Asistente IA'],
+            ['command' => 'status', 'description' => 'Ver estado de tu vinculación'],
+            ['command' => 'ayuda', 'description' => 'Mostrar lista de comandos y ejemplos'],
+        ];
+    }
 
     /**
      * Issue a fresh binding token for one employee.
@@ -458,6 +487,20 @@ final class TelegramBotService
         match ($command) {
             'start' => $this->handleStart($chatId, $argument),
             'status' => $this->handleStatus($chatId),
+            'resumen' => $this->withBoundUser($chatId, fn (User $user) => $this->respond(
+                $chatId,
+                $this->boundEndpoint($chatId),
+                $this->queries->dailySummary($user),
+            )),
+            'soporte' => $this->withBoundUser($chatId, fn (User $user) => $this->respond(
+                $chatId,
+                $this->boundEndpoint($chatId),
+                $this->queries->support($user, new TelegramInterpretation(
+                    TelegramIntent::Support,
+                    globalScope: str_contains(mb_strtolower($argument), 'tod') || str_contains(mb_strtolower($argument), 'equipo'),
+                )),
+            )),
+            'nuevo', 'reset' => $this->withBoundUser($chatId, fn (User $user) => $this->handleResetConversation($chatId)),
             'tasks', 'tareas' => $this->withBoundUser($chatId, fn (User $user) => $this->respond(
                 $chatId,
                 $this->boundEndpoint($chatId),
@@ -751,6 +794,8 @@ final class TelegramBotService
             TelegramIntent::Sheets => $this->queries->sheets($user, $command),
             TelegramIntent::Documents => $this->queries->documents($user, $command),
             TelegramIntent::SendDocument => $this->queries->sendDocument($user, $command),
+            TelegramIntent::Support => $this->queries->support($user, $command),
+            TelegramIntent::Summary => $this->queries->dailySummary($user),
             TelegramIntent::Help => new TelegramQueryResult($this->helpText()),
             default => new TelegramQueryResult(
                 'No entendí la consulta. Pruebe /tareas, /recordatorios, /cartera, /planillas, /clientes o /ayuda.',
@@ -815,7 +860,7 @@ final class TelegramBotService
             }
         }
 
-        $this->sendMessage($chatId, $text);
+        $this->sendMessage($chatId, $text, $result->replyMarkup);
 
         if ($endpoint instanceof TelegramEndpoint && $result->context !== [] && $delivered) {
             $context = array_merge($endpoint->assistantContext(), $result->context, [
@@ -827,6 +872,17 @@ final class TelegramBotService
         }
     }
 
+    private function handleResetConversation(string $chatId): void
+    {
+        $endpoint = $this->boundEndpoint($chatId);
+
+        if ($endpoint instanceof TelegramEndpoint) {
+            $endpoint->forgetAssistantContext();
+        }
+
+        $this->sendMessage($chatId, '🔄 Conversación con el Asistente IA reiniciada. Puede iniciar un tema nuevo.');
+    }
+
     /**
      * Ask the real assistant service in the chat's persistent conversation.
      *
@@ -836,6 +892,8 @@ final class TelegramBotService
      */
     private function askAssistant(string $chatId, TelegramEndpoint $endpoint, User $user, string $question): void
     {
+        $this->sendChatAction($chatId, 'typing');
+
         try {
             $conversation = $this->conversationFor($endpoint, $user);
             $result = $this->assistant->ask($conversation, $question, $user);
@@ -859,7 +917,34 @@ final class TelegramBotService
             return;
         }
 
-        $this->sendMessage($chatId, (string) ($result['reply'] ?? 'Sin respuesta del asistente.'));
+        $reply = trim((string) ($result['reply'] ?? 'Sin respuesta del asistente.'));
+
+        foreach ($this->splitTelegramChunks($reply) as $chunk) {
+            $formatted = $this->markdownToTelegramHtml($chunk);
+            $this->sendMessage($chatId, $formatted, null, htmlMode: true);
+        }
+
+        // Automatically upload any generated AI artifacts (PDF/XLSX/DOCX) that
+        // belong to the bound staff user directly into the chat.
+        $artifacts = is_array($result['artifacts'] ?? null) ? $result['artifacts'] : [];
+        foreach ($artifacts as $entry) {
+            $artifactId = is_array($entry) ? (int) ($entry['id'] ?? 0) : ($entry instanceof AiArtifact ? (int) $entry->id : 0);
+            if ($artifactId <= 0) {
+                continue;
+            }
+
+            $artifact = AiArtifact::query()->find($artifactId);
+            if (! $artifact instanceof AiArtifact) {
+                continue;
+            }
+
+            $this->documents->deliverArtifact(
+                $chatId,
+                $user,
+                $artifact,
+                fn () => $this->markExternalEffectStarted(),
+            );
+        }
     }
 
     /**
@@ -1021,13 +1106,6 @@ final class TelegramBotService
         // Stop the button's spinner in every path, including refusals.
         $this->answerCallback($callbackId);
 
-        if (! preg_match('/^task_(confirm|cancel):(\d+)$/', $data, $matches)) {
-            return;
-        }
-
-        $action = $matches[1];
-        $proposalId = (int) $matches[2];
-
         $user = $this->boundUser($chatId);
 
         if ($user === null) {
@@ -1036,13 +1114,137 @@ final class TelegramBotService
             return;
         }
 
-        if ($action === 'cancel') {
-            $this->cancelProposal($chatId, $user, $proposalId);
+        if (preg_match('/^task_(confirm|cancel):(\d+)$/', $data, $matches)) {
+            $action = $matches[1];
+            $proposalId = (int) $matches[2];
+
+            if ($action === 'cancel') {
+                $this->cancelProposal($chatId, $user, $proposalId);
+
+                return;
+            }
+
+            $this->confirmProposal($chatId, $user, $proposalId);
 
             return;
         }
 
-        $this->confirmProposal($chatId, $user, $proposalId);
+        if (preg_match('/^task_done:(\d+)$/', $data, $matches)) {
+            $this->completeTaskFromCallback($chatId, $user, (int) $matches[1]);
+
+            return;
+        }
+
+        if (preg_match('/^task_snooze:(\d+):(\d+)$/', $data, $matches)) {
+            $this->snoozeTaskFromCallback($chatId, $user, (int) $matches[1], (int) $matches[2]);
+
+            return;
+        }
+
+        if (preg_match('/^doc_send:(\d+)$/', $data, $matches)) {
+            $this->sendDocumentFromCallback($chatId, $user, (int) $matches[1]);
+        }
+    }
+
+    private function completeTaskFromCallback(string $chatId, User $user, int $taskId): void
+    {
+        $task = OperationalTask::query()->find($taskId);
+
+        if ($task === null) {
+            $this->sendMessage($chatId, '🔎 No encontré esa tarea.');
+
+            return;
+        }
+
+        if ((int) $task->assigned_to !== (int) $user->id && ! $user->can('tasks.manage')) {
+            $this->sendMessage($chatId, '⛔ No tiene permiso para completar esta tarea.');
+
+            return;
+        }
+
+        if ($task->status === TaskStatus::Done) {
+            $this->sendMessage($chatId, "ℹ️ La tarea #{$task->id} ya estaba completada.");
+
+            return;
+        }
+
+        try {
+            $this->completer->handle($task, $user);
+            $task->forceFill(['reminder_dismissed_at' => $task->reminder_dismissed_at ?? now()])->save();
+            $this->sendMessage($chatId, "✅ Tarea #{$task->id} marcada como completada: {$task->title}");
+        } catch (OperationNotApplicable $e) {
+            $this->sendMessage($chatId, '⚠️ '.$e->getMessage());
+        }
+    }
+
+    private function snoozeTaskFromCallback(string $chatId, User $user, int $taskId, int $minutes): void
+    {
+        $task = OperationalTask::query()->find($taskId);
+
+        if ($task === null) {
+            $this->sendMessage($chatId, '🔎 No encontré esa tarea.');
+
+            return;
+        }
+
+        if ((int) $task->assigned_to !== (int) $user->id && ! $user->can('tasks.manage')) {
+            $this->sendMessage($chatId, '⛔ No tiene permiso para posponer esta tarea.');
+
+            return;
+        }
+
+        if ($task->status !== TaskStatus::Pending || $task->completed_at !== null || $task->cancelled_at !== null) {
+            $this->sendMessage($chatId, "ℹ️ La tarea #{$task->id} ya no está pendiente.");
+
+            return;
+        }
+
+        $clamped = max(5, min(240, $minutes));
+        $nextAt = now()->addMinutes($clamped);
+
+        $task->forceFill([
+            'reminder_at' => $nextAt,
+            'reminder_sent_at' => null,
+            'reminder_received_at' => null,
+            'reminder_second_sent_at' => null,
+            'reminder_dismissed_at' => null,
+            'reminder_attempts' => 0,
+        ])->save();
+
+        $this->sendMessage(
+            $chatId,
+            "⏰ Recordatorio de la tarea #{$task->id} pospuesto {$clamped} min (próximo aviso: {$nextAt->format('H:i')}).",
+        );
+    }
+
+    private function sendDocumentFromCallback(string $chatId, User $user, int $documentId): void
+    {
+        if ($user->cannot('documents.view')) {
+            $this->sendMessage($chatId, '⛔ Su cuenta no tiene permiso para descargar documentos.');
+
+            return;
+        }
+
+        $document = ClientDocument::query()
+            ->with(['client', 'documentType'])
+            ->whereKey($documentId)
+            ->whereNull('archived_at')
+            ->first();
+
+        if ($document === null) {
+            $this->sendMessage($chatId, '⛔ Ese documento ya no está disponible.');
+
+            return;
+        }
+
+        $delivery = $this->documents->deliver(
+            $chatId,
+            $user,
+            $document,
+            fn () => $this->markExternalEffectStarted(),
+        );
+
+        $this->sendMessage($chatId, $delivery->text);
     }
 
     private function cancelProposal(string $chatId, User $user, int $proposalId): void
@@ -1178,25 +1380,32 @@ final class TelegramBotService
     private function helpText(): string
     {
         return "🤖 Lo que puedo hacer:\n\n"
-            ."/tareas — sus tareas pendientes\n"
+            ."/resumen — resumen operativo del día\n"
+            ."/tareas — sus tareas pendientes (con botones rápidos)\n"
             ."/recordatorios — sus recordatorios pendientes\n"
+            ."/soporte — conversaciones de soporte abiertas\n"
             ."/cartera — cartera vencida (requiere permiso)\n"
             ."/planillas — planillas del mes (requiere permiso)\n"
             ."/clientes <nombre o documento> — buscar clientes\n"
-            ."/documentos [cliente] — solicitudes y documentos\n"
+            ."/documentos [cliente] — solicitudes y descarga rápida\n"
             ."/tarea <título> — proponer una tarea (se confirma aquí)\n"
             ."/recordar <texto> <fecha y hora> — proponer un recordatorio\n"
+            ."/nuevo — reiniciar hilo con el Asistente IA\n"
             ."/status — estado de la vinculación\n"
             ."/ayuda — este mensaje\n\n"
-            .'También puede escribir una consulta natural: «¿qué tareas tengo?», '
-            .'«¿cuánto debe Juan Pérez?», «envíame el documento de ese cliente».';
+            .'También puede escribir en lenguaje natural: «¿qué tareas tengo?», '
+            .'«¿cuánto debe Juan Pérez?», «envíame el documento de ese cliente» o cualquier pregunta para el Asistente IA.';
     }
 
     /**
      * @param  array<string, mixed>|null  $replyMarkup
      */
-    private function sendMessage(string $chatId, string $text, ?array $replyMarkup = null): void
-    {
+    private function sendMessage(
+        string $chatId,
+        string $text,
+        ?array $replyMarkup = null,
+        bool $htmlMode = false,
+    ): void {
         $token = $this->integrations->telegramBotToken();
 
         if ($token === null) {
@@ -1211,6 +1420,10 @@ final class TelegramBotService
             'disable_web_page_preview' => true,
         ];
 
+        if ($htmlMode) {
+            $payload['parse_mode'] = 'HTML';
+        }
+
         if ($replyMarkup !== null) {
             $payload['reply_markup'] = $replyMarkup;
         }
@@ -1223,6 +1436,14 @@ final class TelegramBotService
             $response = Http::timeout(10)
                 ->asJson()
                 ->post("https://api.telegram.org/bot{$token}/sendMessage", $payload);
+
+            if ($htmlMode && $response->status() === 400) {
+                unset($payload['parse_mode']);
+                $payload['text'] = mb_substr(strip_tags($text), 0, self::MAX_MESSAGE_LENGTH);
+                $response = Http::timeout(10)
+                    ->asJson()
+                    ->post("https://api.telegram.org/bot{$token}/sendMessage", $payload);
+            }
         } catch (\Throwable $e) {
             Log::warning('Telegram sendMessage failed to reach the API', [
                 'chat_id' => $chatId,
@@ -1240,6 +1461,85 @@ final class TelegramBotService
 
             throw new TelegramExternalEffectFailed('Telegram sendMessage was rejected.');
         }
+    }
+
+    /**
+     * Non-mutating typing indicator shown while the AI assistant computes.
+     * Deliberately does not mark an external effect and never fails the turn.
+     */
+    private function sendChatAction(string $chatId, string $action = 'typing'): void
+    {
+        $token = $this->integrations->telegramBotToken();
+
+        if ($token === null) {
+            return;
+        }
+
+        try {
+            Http::timeout(4)
+                ->asJson()
+                ->post("https://api.telegram.org/bot{$token}/sendChatAction", [
+                    'chat_id' => $chatId,
+                    'action' => $action,
+                ]);
+        } catch (\Throwable) {
+            // Typing indicator is purely cosmetic.
+        }
+    }
+
+    /**
+     * Convert common LLM Markdown into Telegram-safe HTML.
+     */
+    private function markdownToTelegramHtml(string $markdown): string
+    {
+        $safe = htmlspecialchars($markdown, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8');
+
+        // Headings (### Title) -> bold line
+        $safe = preg_replace('/^#{1,6}\s+(.+)$/m', '<b>$1</b>', $safe) ?? $safe;
+        // Inline code `code`
+        $safe = preg_replace('/`([^`\n]+)`/', '<code>$1</code>', $safe) ?? $safe;
+        // Bold **text**
+        $safe = preg_replace('/\*\*([^*\n]+)\*\*/', '<b>$1</b>', $safe) ?? $safe;
+        // Italic *text*
+        $safe = preg_replace('/(?<!\*)\*([^*\n]+)\*(?!\*)/', '<i>$1</i>', $safe) ?? $safe;
+
+        return $safe;
+    }
+
+    /**
+     * Split long AI responses on paragraph or line boundaries so Telegram's
+     * 4096-character limit never cuts a reply in half.
+     *
+     * @return list<string>
+     */
+    private function splitTelegramChunks(string $text, int $maxLength = 3800): array
+    {
+        if (mb_strlen($text) <= $maxLength) {
+            return [$text];
+        }
+
+        $chunks = [];
+        $remaining = $text;
+
+        while (mb_strlen($remaining) > $maxLength) {
+            $slice = mb_substr($remaining, 0, $maxLength);
+            $cut = mb_strrpos($slice, "\n\n");
+            if ($cut === false || $cut < (int) ($maxLength * 0.4)) {
+                $cut = mb_strrpos($slice, "\n");
+            }
+            if ($cut === false || $cut < (int) ($maxLength * 0.4)) {
+                $cut = $maxLength;
+            }
+
+            $chunks[] = trim(mb_substr($remaining, 0, $cut));
+            $remaining = ltrim(mb_substr($remaining, $cut));
+        }
+
+        if ($remaining !== '') {
+            $chunks[] = $remaining;
+        }
+
+        return $chunks;
     }
 
     private function answerCallback(string $callbackId): void

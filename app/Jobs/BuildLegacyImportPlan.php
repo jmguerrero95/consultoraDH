@@ -246,6 +246,31 @@ final class BuildLegacyImportPlan implements ShouldQueue
                     'unresolved_blockers' => $unresolved,
                     'decisions' => $decisions->toEvidence(),
                 ], subject: $import->fresh());
+
+                if ($import->created_by) {
+                    $fileName = mb_substr((string) ($import->original_filename ?: "Importación #{$import->id}"), 0, 80);
+                    $pushTitle = $unresolved > 0
+                        ? 'Importación analizada con bloqueantes'
+                        : 'Importación lista para aplicar';
+                    $pushBody = $unresolved > 0
+                        ? "{$fileName}\n{$unresolved} hallazgo(s) bloqueante(s) por revisar."
+                        : "{$fileName}\nPlan generado sin bloqueantes.";
+
+                    SendWebPushNotification::dispatch(
+                        (int) $import->created_by,
+                        $pushTitle,
+                        $pushBody,
+                        [
+                            'type' => 'import_ready',
+                            'category' => 'system',
+                            'import_id' => (int) $import->id,
+                            'tag' => 'import-'.(int) $import->id,
+                            'url' => '/imports/'.(int) $import->id,
+                            'private_title' => 'Importación procesada · Consultora DH',
+                            'private_body' => 'El análisis de su importación ya terminó.',
+                        ],
+                    );
+                }
             },
         );
     }

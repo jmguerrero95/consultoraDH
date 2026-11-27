@@ -1,29 +1,15 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue';
+import { useRoute } from 'vue-router';
 
 import { useAuthStore } from '@/stores/auth';
 
-/**
- * The assistant launcher.
- *
- * ## Why the panel is a separate chunk (PERF-01 B01/B02)
- *
- * `FloatingAssistant.vue` contains the conversation, the attachment polling,
- * the proposal flow, the voice composer and all of its styles. It used to be
- * imported by the admin shell, so every authenticated page downloaded and
- * parsed it even though the panel stays closed in most sessions. This launcher
- * is what the shell mounts now; the panel is a dynamic import, fetched the
- * first time somebody opens it (or on load when it was left open).
- *
- * Behaviour is unchanged: visibility follows `ai.use` only (a failed status
- * call never removes the entry point), the panel is hidden rather than
- * destroyed after the first open, and the open/closed flag keeps the same
- * `localStorage` key.
- */
-
 const auth = useAuthStore();
+const route = useRoute();
 
 const canUse = computed(() => auth.can('ai.use'));
+const isOnAssistantPage = computed(() => route.name === 'asistente');
+const showLauncher = computed(() => canUse.value && !isOnAssistantPage.value);
 
 const STORAGE_OPEN = 'cdh.assistant.open';
 
@@ -81,11 +67,9 @@ watch(canUse, (value) => {
 </script>
 
 <template>
-    <div v-if="canUse" class="cdh-assistant">
-        <!-- Shown to anyone who may use the assistant, whatever the status call
-             answered: a status failure or a provider that is momentarily down
-             must not silently remove the entry point. The real state is
-             explained inside the panel. -->
+    <div v-if="showLauncher" class="cdh-assistant">
+        <!-- Shown on desktop/tablet when outside /asistente; on phones (< 768px)
+             the bottom navigation bar opens /asistente directly without covering controls. -->
         <button
             v-if="!open"
             type="button"
@@ -93,9 +77,10 @@ watch(canUse, (value) => {
             :aria-expanded="open"
             aria-controls="cdh-assistant-panel"
             aria-label="Abrir el asistente de IA"
+            title="Asistente IA"
             @click="toggle"
         >
-            <i class="bi bi-robot" aria-hidden="true" />
+            <i class="bi bi-stars" aria-hidden="true" />
         </button>
 
         <component :is="panel" v-if="loaded" v-show="open" :active="open" @close="close" />
@@ -111,18 +96,29 @@ watch(canUse, (value) => {
 }
 
 .cdh-assistant__fab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     width: 3.25rem;
     height: 3.25rem;
     border: 0;
     border-radius: 50%;
-    background-color: var(--cdh-brand, #123a5e);
+    background: linear-gradient(135deg, var(--cdh-primary-interactive, #0273c7) 0%, var(--cdh-primary, #1094d6) 100%);
     color: #fff;
-    font-size: 1.4rem;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+    font-size: 1.35rem;
+    box-shadow: 0 8px 24px rgba(2, 115, 199, 0.32);
     cursor: pointer;
+    transition: transform var(--cdh-transition-fast), box-shadow var(--cdh-transition-fast);
 }
 
 .cdh-assistant__fab:hover {
-    filter: brightness(1.1);
+    transform: translateY(-2px);
+    box-shadow: 0 12px 28px rgba(2, 115, 199, 0.4);
+}
+
+@media (max-width: 767.98px) {
+    .cdh-assistant__fab {
+        display: none;
+    }
 }
 </style>

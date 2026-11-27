@@ -35,22 +35,36 @@ const html = computed(() => renderMarkdown(props.content));
     margin-bottom: 0;
 }
 
-.cdh-markdown :deep(h1),
-.cdh-markdown :deep(h2),
-.cdh-markdown :deep(h3),
-.cdh-markdown :deep(h4),
-.cdh-markdown :deep(h5),
-.cdh-markdown :deep(h6) {
+.cdh-markdown :deep(h1) {
     margin: 0.75em 0 0.35em;
-    font-size: 1em;
+    font-size: 1.15em;
     font-weight: 700;
     line-height: 1.3;
 }
 
-.cdh-markdown :deep(h1:first-child),
-.cdh-markdown :deep(h2:first-child),
-.cdh-markdown :deep(h3:first-child) {
+.cdh-markdown :deep(h2) {
+    margin: 0.75em 0 0.35em;
+    font-size: 1.07em;
+    font-weight: 700;
+    line-height: 1.3;
+}
+
+.cdh-markdown :deep(h3),
+.cdh-markdown :deep(h4),
+.cdh-markdown :deep(h5),
+.cdh-markdown :deep(h6) {
+    margin: 0.65em 0 0.3em;
+    font-size: 1em;
+    font-weight: 600;
+    line-height: 1.35;
+}
+
+.cdh-markdown :deep(> :first-child) {
     margin-top: 0;
+}
+
+.cdh-markdown :deep(> :last-child) {
+    margin-bottom: 0;
 }
 
 .cdh-markdown :deep(ul),
@@ -60,76 +74,80 @@ const html = computed(() => renderMarkdown(props.content));
 }
 
 .cdh-markdown :deep(li) {
-    margin: 0.15em 0;
+    margin: 0.18em 0;
 }
 
 .cdh-markdown :deep(a) {
-    color: inherit;
+    color: var(--cdh-link, #0273c7);
     text-decoration: underline;
     text-underline-offset: 2px;
-    /* A pasted link is a long token: without this a single URL widens the whole
-       transcript and the reply scrolls sideways. */
     overflow-wrap: anywhere;
 }
 
+.cdh-markdown :deep(a:hover) {
+    color: var(--cdh-link-hover, #0367bb);
+}
+
 .cdh-markdown :deep(code) {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-family: var(--cdh-font-mono);
     font-size: 0.875em;
-    background: rgba(0, 0, 0, 0.06);
-    border-radius: 0.25em;
-    padding: 0.05em 0.35em;
+    background: var(--cdh-surface-sunken, #eef2f7);
+    border-radius: var(--cdh-radius-sm, 5px);
+    padding: 0.1em 0.35em;
 }
 
 .cdh-markdown :deep(pre) {
-    margin: 0.5em 0;
-    padding: 0.6em 0.75em;
-    background: rgba(0, 0, 0, 0.06);
-    border-radius: 0.375em;
+    margin: 0.55em 0;
+    padding: 0.7em 0.85em;
+    font-size: 0.875em;
+    background: var(--cdh-surface-sunken, #eef2f7);
+    border: 1px solid var(--cdh-border, #e1e7ef);
+    border-radius: var(--cdh-radius, 8px);
     overflow-x: auto;
 }
 
 .cdh-markdown :deep(pre code) {
+    font-size: 1em;
     background: transparent;
     padding: 0;
 }
 
 .cdh-markdown :deep(blockquote) {
     margin: 0.5em 0;
-    padding-left: 0.75em;
-    border-left: 3px solid currentColor;
-    opacity: 0.85;
+    padding: 0.25em 0.75em;
+    border-left: 3px solid var(--cdh-primary-interactive, #0273c7);
+    background: var(--cdh-surface-muted, #f8fafc);
+    border-radius: 0 var(--cdh-radius-sm, 5px) var(--cdh-radius-sm, 5px) 0;
 }
 
 .cdh-markdown :deep(hr) {
     border: 0;
-    border-top: 1px solid rgba(0, 0, 0, 0.15);
+    border-top: 1px solid var(--cdh-border, #e1e7ef);
     margin: 0.75em 0;
 }
 
-/* A table is a block that scrolls inside the message rather than widening the
-   transcript: on a 360px phone a five-column table cannot fit, and letting it
-   push the layout sideways is what the "no horizontal scroll" rule forbids. */
 .cdh-markdown :deep(table) {
     display: block;
     width: 100%;
     max-width: 100%;
     overflow-x: auto;
     border-collapse: collapse;
-    margin: 0.5em 0;
-    font-size: 0.9375em;
+    margin: 0.6em 0;
+    font-size: 0.9em;
 }
 
 .cdh-markdown :deep(th),
 .cdh-markdown :deep(td) {
-    border: 1px solid rgba(0, 0, 0, 0.15);
-    padding: 0.35em 0.55em;
+    border: 1px solid var(--cdh-border, #e1e7ef);
+    padding: 0.4em 0.65em;
     text-align: left;
-    white-space: nowrap;
+    vertical-align: top;
 }
 
 .cdh-markdown :deep(th) {
     font-weight: 600;
-    background: rgba(0, 0, 0, 0.04);
+    background: var(--cdh-surface-muted, #f8fafc);
+    white-space: nowrap;
 }
 
 .cdh-markdown :deep(ul ul),

@@ -336,5 +336,35 @@ final class AiTaskService
                 (int) (self::MAX_UPLOAD_BYTES / 1048576),
             ));
         }
+
+        // Verify magic bytes for binary container formats upfront so spoofed
+        // files receive an immediate 422 instead of failing asynchronously.
+        $signatures = [
+            'pdf' => ['%PDF-'],
+            'docx' => ["PK\x03\x04"],
+            'xlsx' => ["PK\x03\x04"],
+        ];
+
+        if (isset($signatures[$extension])) {
+            $path = $file->getRealPath();
+            $head = $path !== false && is_readable($path) ? (string) file_get_contents($path, false, null, 0, 16) : '';
+            $matched = false;
+
+            foreach ($signatures[$extension] as $prefix) {
+                if (str_starts_with($head, $prefix)) {
+                    $matched = true;
+
+                    break;
+                }
+            }
+
+            if (! $matched) {
+                throw new InvalidArgumentException(sprintf(
+                    'El contenido de «%s» no corresponde a un archivo %s.',
+                    $name,
+                    strtoupper($extension),
+                ));
+            }
+        }
     }
 }

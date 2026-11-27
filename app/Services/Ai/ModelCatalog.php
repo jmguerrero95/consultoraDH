@@ -39,11 +39,31 @@ class ModelCatalog
 
     private const NEGATIVE_KEY = 'ai.catalog.openrouter.last_failure';
 
+    /** Short in-process memoization so a single request never deserialises the catalogue hundreds of times. */
+    private const MEMORY_TTL_SECONDS = 2.0;
+
+    /** @var array<string, mixed>|null */
+    private ?array $memoryCached = null;
+
+    private ?float $memoryLoadedAt = null;
+
     public function cached(): ?array
     {
-        $cached = Cache::get(self::CACHE_KEY);
+        if (! app()->runningUnitTests()
+            && $this->memoryLoadedAt !== null
+            && (microtime(true) - $this->memoryLoadedAt) < self::MEMORY_TTL_SECONDS) {
+            return $this->memoryCached;
+        }
 
-        return is_array($cached) ? $cached : null;
+        $cached = Cache::get(self::CACHE_KEY);
+        $value = is_array($cached) ? $cached : null;
+
+        if (! app()->runningUnitTests()) {
+            $this->memoryCached = $value;
+            $this->memoryLoadedAt = microtime(true);
+        }
+
+        return $value;
     }
 
     public function available(): bool
@@ -119,10 +139,14 @@ class ModelCatalog
 
         $ttl = max(60, (int) config('ai.openrouter.catalog_cache_seconds', 21600));
 
-        Cache::put(self::CACHE_KEY, [
+        $payload = [
             'fetched_at' => now()->timestamp,
             'models' => $models,
-        ], $ttl);
+        ];
+
+        Cache::put(self::CACHE_KEY, $payload, $ttl);
+        $this->memoryCached = $payload;
+        $this->memoryLoadedAt = microtime(true);
 
         Cache::forget(self::NEGATIVE_KEY);
 
@@ -153,6 +177,11 @@ class ModelCatalog
     /**
      * Free models that advertise tool calling, newest catalogue order preserved.
      *
+     * Ultra-small models (<= 3B parameters, e.g. `1.7b`, `2b`, `3b`) are
+     * excluded from automatic dynamic tool discovery because they frequently
+     * emit broken tool-call arguments on multi-field schemas. Operators can
+     * still add any model explicitly via `AI_POOL` or `AI_EXTRA_MODELS`.
+     *
      * @return list<string>
      */
     public function freeToolCapable(): array
@@ -166,12 +195,24 @@ class ModelCatalog
         $ids = [];
 
         foreach (($cached['models'] ?? []) as $id => $entry) {
-            if (is_array($entry) && ($entry['free'] ?? false) === true && ($entry['tools'] ?? false) === true) {
-                $ids[] = (string) $id;
+            $modelId = (string) $id;
+
+            if (
+                is_array($entry)
+                && ($entry['free'] ?? false) === true
+                && ($entry['tools'] ?? false) === true
+                && ! $this->isUltraSmallModel($modelId)
+            ) {
+                $ids[] = $modelId;
             }
         }
 
         return $ids;
+    }
+
+    private function isUltraSmallModel(string $modelId): bool
+    {
+        return preg_match('/(?:^|[-_\/:])(?:0?\.\d+|1(?:\.\d+)?|2(?:\.\d+)?|3(?:\.\d+)?)b(?=$|[-_\/:])/i', $modelId) === 1;
     }
 
     /**

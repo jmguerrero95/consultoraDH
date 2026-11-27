@@ -85,4 +85,43 @@ describe('realtime CSRF header', () => {
         expect(config.auth.headers['X-CSRF-TOKEN']).toBeUndefined();
         expect(store.isConnected).toBe(true);
     });
+
+    it('routes WebSocket through the same-origin HTTPS proxy on remote hosts', async () => {
+        const originalLocation = window.location;
+        Object.defineProperty(window, 'location', {
+            configurable: true,
+            value: {
+                ...originalLocation,
+                protocol: 'https:',
+                hostname: 'jose.tail4dfd70.ts.net',
+                port: '',
+            },
+        });
+
+        try {
+            const store = useRealtimeStore();
+            const ready = store.initialize();
+
+            await vi.waitFor(() => expect(harness.configs.length).toBe(1));
+            harness.connected.forEach((callback) => callback());
+            await ready;
+
+            const config = harness.configs[0] as {
+                wsHost: string;
+                wsPort: number;
+                wssPort: number;
+                forceTLS: boolean;
+            };
+
+            expect(config.wsHost).toBe('jose.tail4dfd70.ts.net');
+            expect(config.wsPort).toBe(443);
+            expect(config.wssPort).toBe(443);
+            expect(config.forceTLS).toBe(true);
+        } finally {
+            Object.defineProperty(window, 'location', {
+                configurable: true,
+                value: originalLocation,
+            });
+        }
+    });
 });

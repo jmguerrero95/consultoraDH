@@ -8,9 +8,12 @@ use App\Domain\Ai\AiMessage;
 use App\Domain\Ai\AiToolDefinition;
 use App\Domain\Ai\AiToolRejected;
 use App\Models\User;
+use App\Services\Ai\AiModelHealth;
 use App\Services\Ai\AiProviderResolver;
 use App\Services\Ai\AiToolRegistry;
 use App\Services\Ai\CloudAiProvider;
+use App\Services\Ai\ModelCandidate;
+use App\Services\Ai\OpenAiCompatibleProvider;
 use Illuminate\Console\Command;
 
 /**
@@ -41,9 +44,10 @@ final class AiProviderCheckCommand extends Command
 {
     protected $signature = 'ai:check-provider
                             {--user= : ID of the user whose permissions the tool call is checked against}
-                            {--model= : Override the model for this run, without changing configuration}';
+                            {--model= : Override the model for this run, without changing configuration}
+                            {--pool : Check every independent free provider in the configured pool with synthetic chat and tool round-trips}';
 
-    protected $description = 'Run live capability checks against the configured AI provider.';
+    protected $description = 'Run live capability checks against the configured AI provider or full multi-provider pool.';
 
     /** @var list<string> Checks that did not pass. */
     private array $failures = [];
@@ -51,7 +55,7 @@ final class AiProviderCheckCommand extends Command
     /** @var int Checks that passed. */
     private int $passed = 0;
 
-    public function handle(AiProviderResolver $resolver, AiToolRegistry $registry): int
+    public function handle(AiProviderResolver $resolver, AiToolRegistry $registry, AiModelHealth $health): int
     {
         $this->components->info('Consultora DH — comprobación del proveedor de IA');
 
@@ -62,13 +66,23 @@ final class AiProviderCheckCommand extends Command
             return self::FAILURE;
         }
 
+        if ((bool) $this->option('pool')) {
+            return $this->checkFullPool($resolver, $health);
+        }
+
         $primary = $resolver->primary();
         $fallback = $resolver->fallback();
 
         $this->reportSlot('Primario', $primary);
 
         if (! $primary->isConfigured() && ! $fallback->isConfigured()) {
-            $this->components->error('Ninguno de los dos está configurado. No hay proveedor con el que responder.');
+            if ($resolver->pool() !== []) {
+                $this->components->info('Los slots heredados primary/fallback no están definidos; comprobando el pool multi-proveedor.');
+
+                return $this->checkFullPool($resolver, $health);
+            }
+
+            $this->components->error('Ninguno de los proveedores está configurado. No hay proveedor con el que responder.');
 
             return self::FAILURE;
         }
@@ -267,6 +281,143 @@ final class AiProviderCheckCommand extends Command
         $this->components->info(sprintf('Comprobación completada: %d comprobaciones superadas.', $this->passed));
 
         return self::SUCCESS;
+    }
+
+    /**
+     * Check every independent provider configured in the pool with purely
+     * synthetic chat and structured tool round-trip probes (zero client PII).
+     */
+    private function checkFullPool(AiProviderResolver $resolver, AiModelHealth $health): int
+    {
+        $pool = $resolver->pool();
+
+        if ($pool === []) {
+            $this->components->error('El pool multi-proveedor está vacío.');
+
+            return self::FAILURE;
+        }
+
+        /** @var array<string, list<ModelCandidate>> $byProvider */
+        $byProvider = [];
+
+        foreach ($pool as $candidate) {
+            $byProvider[$candidate->providerHost()][] = $candidate;
+        }
+
+        $probeTool = new AiToolDefinition(
+            'qa_ping_tool',
+            'Herramienta sintetica de comprobacion de capacidades.',
+            [
+                'type' => 'object',
+                'properties' => [
+                    'code' => ['type' => 'string', 'description' => 'Codigo sintetico exacto'],
+                ],
+                'required' => ['code'],
+            ],
+        );
+
+        $rows = [];
+        $certifiedIndependent = 0;
+        $privateToolCapable = 0;
+
+        foreach ($byProvider as $providerName => $candidates) {
+            $passedProvider = false;
+            $lastError = null;
+            $chosenModel = $candidates[0]->model;
+            $chosenPolicy = $candidates[0]->dataPolicy;
+            $chosenPrivate = $candidates[0]->supportsClientData();
+            $chatMs = null;
+            $toolMs = null;
+
+            foreach (array_slice($candidates, 0, 2) as $candidate) {
+                $chosenModel = $candidate->model;
+                $chosenPolicy = $candidate->dataPolicy;
+                $chosenPrivate = $candidate->supportsClientData();
+                $client = new OpenAiCompatibleProvider($candidate->toConfig(), $candidate->label());
+
+                try {
+                    $t0 = microtime(true);
+                    $chat = $client->complete([
+                        AiMessage::system('Eres un asistente conciso. Responde en español.'),
+                        AiMessage::user('Responde únicamente: OK_POOL_CHECK'),
+                    ], [], 25);
+                    $chatMs = (int) round((microtime(true) - $t0) * 1000);
+
+                    if (trim($chat->content) === '') {
+                        throw new \RuntimeException('Respuesta de chat vacía.');
+                    }
+
+                    $t1 = microtime(true);
+                    $r1 = $client->complete([
+                        AiMessage::system('Usa qa_ping_tool cuando se pida. No inventes respuestas.'),
+                        AiMessage::user('Ejecuta qa_ping_tool con code="QA-POOL".'),
+                    ], [$probeTool], 30);
+
+                    $call = $r1->toolCalls[0] ?? null;
+                    if ($call === null || $call->name !== 'qa_ping_tool') {
+                        throw new \RuntimeException('El modelo no emitió la llamada estructurada esperada.');
+                    }
+
+                    $assistantCalls = array_map(static fn ($c): array => [
+                        'id' => $c->id,
+                        'name' => $c->name,
+                        'arguments' => $c->arguments,
+                        'extra_content' => $c->providerState,
+                    ], $r1->toolCalls);
+
+                    $r2 = $client->complete([
+                        AiMessage::system('Resume el resultado de la herramienta en español incluyendo el token exacto.'),
+                        AiMessage::user('Ejecuta qa_ping_tool con code="QA-POOL".'),
+                        AiMessage::assistant($r1->content, $assistantCalls),
+                        AiMessage::toolResult($call->name, ['status' => 'ok', 'token' => 'SYNTH-POOL-OK'], $call->id),
+                    ], [$probeTool], 30);
+
+                    $toolMs = (int) round((microtime(true) - $t1) * 1000);
+
+                    if (! str_contains($r2->content, 'SYNTH-POOL-OK')) {
+                        throw new \RuntimeException('La continuación de herramienta no devolvió el token esperado.');
+                    }
+
+                    $health->recordSuccess($candidate, $chatMs);
+                    $health->markToolsDemonstrated($candidate);
+                    $passedProvider = true;
+                    break;
+                } catch (\Throwable $e) {
+                    $lastError = mb_substr($e->getMessage(), 0, 100);
+                }
+            }
+
+            if ($passedProvider) {
+                $certifiedIndependent++;
+                if ($chosenPrivate) {
+                    $privateToolCapable++;
+                }
+            }
+
+            $rows[] = [
+                $providerName,
+                $chosenModel,
+                $chosenPolicy,
+                $chosenPrivate ? 'sí' : 'no',
+                $passedProvider ? 'PASS' : 'FAIL',
+                $chatMs !== null ? $chatMs.'ms' : '—',
+                $toolMs !== null ? $toolMs.'ms' : '—',
+                $passedProvider ? 'OK (chat + tool + continuación)' : ($lastError ?? 'error'),
+            ];
+        }
+
+        $this->table(
+            ['proveedor', 'modelo', 'política', 'privado', 'resultado', 'chat', 'tool round-trip', 'detalle'],
+            $rows,
+        );
+
+        $this->line(sprintf(
+            'Proveedores independientes certificados LIVE: %d · Aptos para datos privados con herramientas: %d',
+            $certifiedIndependent,
+            $privateToolCapable,
+        ));
+
+        return $certifiedIndependent >= 3 ? self::SUCCESS : self::FAILURE;
     }
 
     /**

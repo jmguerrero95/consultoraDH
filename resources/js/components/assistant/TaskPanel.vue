@@ -87,13 +87,13 @@ function onCancel(id: number): void {
 </script>
 
 <template>
-    <section class="rounded-lg border border-slate-200 bg-white p-4" data-testid="task-panel">
-        <header class="mb-3 flex items-center justify-between">
-            <h2 class="text-sm font-semibold text-slate-800">Trabajos en segundo plano</h2>
+    <section class="border rounded bg-body p-3" data-testid="task-panel">
+        <header class="mb-3 d-flex align-items-center justify-content-between gap-2">
+            <h2 class="h6 mb-0 fw-semibold">Trabajos en segundo plano</h2>
 
             <button
                 type="button"
-                class="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                class="btn btn-outline-secondary btn-sm"
                 :disabled="loading"
                 data-testid="task-refresh"
                 @click="refresh"
@@ -102,11 +102,11 @@ function onCancel(id: number): void {
             </button>
         </header>
 
-        <p v-if="currentTasks.length === 0" class="text-sm text-slate-500" data-testid="task-empty">
+        <p v-if="currentTasks.length === 0" class="small text-body-secondary mb-0" data-testid="task-empty">
             No hay trabajos en curso.
         </p>
 
-        <ul v-if="active.length" class="space-y-3" data-testid="task-active">
+        <ul v-if="active.length" class="list-unstyled d-flex flex-column gap-2 mb-0" data-testid="task-active">
             <TaskRow v-for="task in active" :key="task.id" :task="task" @cancel="onCancel" />
         </ul>
 
@@ -116,38 +116,38 @@ function onCancel(id: number): void {
              "did my job finish?" and hiding it behind a click would leave the
              panel looking empty. -->
         <details v-if="finished.length && active.length" class="mt-3" data-testid="task-history">
-            <summary class="cursor-pointer text-xs text-slate-500">
+            <summary class="small text-body-secondary" style="cursor: pointer;">
                 Trabajos completados ({{ finished.length }})
             </summary>
-            <ul class="mt-3 space-y-3">
+            <ul class="list-unstyled d-flex flex-column gap-2 mt-2 mb-0">
                 <TaskRow v-for="task in finished" :key="task.id" :task="task" @cancel="onCancel" />
             </ul>
         </details>
 
         <div v-else-if="finished.length" class="mt-3" data-testid="task-history">
-            <p class="text-xs text-slate-500">Trabajos completados ({{ finished.length }})</p>
-            <ul class="mt-3 space-y-3">
+            <p class="small text-body-secondary mb-2">Trabajos completados ({{ finished.length }})</p>
+            <ul class="list-unstyled d-flex flex-column gap-2 mb-0">
                 <TaskRow v-for="task in finished" :key="task.id" :task="task" @cancel="onCancel" />
             </ul>
         </div>
 
-        <p v-if="active.length === 0 && finished.length > 0" class="mt-3 text-xs text-slate-500" data-testid="task-done">
+        <p v-if="active.length === 0 && finished.length > 0" class="mt-3 mb-0 small text-body-secondary" data-testid="task-done">
             No hay trabajos pendientes.
         </p>
 
         <!-- Work from other threads. Behind a toggle: it belongs to this person
              and must stay reachable, but it is not this conversation's work. -->
-        <div v-if="otherThreads.length" class="mt-3 border-t border-slate-100 pt-2">
+        <div v-if="otherThreads.length" class="mt-3 border-top pt-2">
             <button
                 type="button"
-                class="text-xs text-slate-600 underline hover:text-slate-800"
+                class="btn btn-link btn-sm p-0 text-body-secondary"
                 data-testid="task-others-toggle"
                 @click="showOtherThreads = !showOtherThreads"
             >
                 {{ showOtherThreads ? 'Ocultar' : 'Ver' }} trabajos de otras conversaciones ({{ otherThreads.length }})
             </button>
 
-            <ul v-if="showOtherThreads" class="mt-3 space-y-3" data-testid="task-others">
+            <ul v-if="showOtherThreads" class="list-unstyled d-flex flex-column gap-2 mt-2 mb-0" data-testid="task-others">
                 <TaskRow v-for="task in otherThreads" :key="task.id" :task="task" @cancel="onCancel" />
             </ul>
         </div>

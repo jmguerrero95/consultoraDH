@@ -155,16 +155,16 @@ final class AiCapabilityCatalog
             'keywords' => ['desactivar regla', 'apagar automatizacion'],
         ],
         'document_search' => [
-            'purpose' => 'Buscar dentro de los documentos adjuntos a la conversación.',
-            'when' => 'Cuando pregunten por el contenido de un archivo que subieron.',
+            'purpose' => 'Buscar documentos registrados de clientes en el módulo de Documentos (A05) por título, cliente o tipo.',
+            'when' => 'Cuando pregunten por documentos cargados o solicitados en la ficha documental de un cliente.',
             'private' => true, 'internet' => false,
-            'keywords' => ['documento', 'adjunto', 'archivo', 'excel', 'pdf', 'buscar en el archivo', 'hoja'],
+            'keywords' => ['documento', 'documentos de cliente', 'archivo', 'expediente', 'cedula', 'certificado', 'buscar documento'],
         ],
         'document_read' => [
-            'purpose' => 'Leer el contenido de un documento adjunto.',
-            'when' => 'Cuando necesiten el texto de un adjunto que ya localizaron.',
+            'purpose' => 'Leer el contenido extraído de un documento registrado de un cliente por su document_id.',
+            'when' => 'Cuando necesiten leer el texto de un documento de cliente localizado con document_search.',
             'private' => true, 'internet' => false,
-            'keywords' => ['leer documento', 'contenido del archivo', 'texto del adjunto'],
+            'keywords' => ['leer documento', 'contenido del documento', 'texto del documento'],
         ],
         'web_search' => [
             'purpose' => 'Buscar en internet información pública y actual.',

@@ -269,13 +269,13 @@ onMounted(load);
                             </thead>
                             <tbody>
                                 <tr v-for="group in workerGroups" :key="group.group">
-                                    <td>
-                                        <span class="d-block">{{ group.label }}</span>
+                                    <td data-label="Grupo">
+                                        <span class="d-block fw-semibold">{{ group.label }}</span>
                                         <span class="small text-body-secondary cdh-mono">
                                             {{ group.queues.join(', ') }}
                                         </span>
                                     </td>
-                                    <td>
+                                    <td data-label="Estado">
                                         <span class="cdh-badge" :class="badgeClass(group.state)">
                                             {{ stateLabel(group.state) }}
                                         </span>
@@ -283,11 +283,11 @@ onMounted(load);
                                             {{ group.detail }}
                                         </span>
                                     </td>
-                                    <td>
+                                    <td data-label="Última actividad">
                                         {{ group.activity === 'busy' ? 'Ejecutando' : group.activity === 'idle' ? 'En espera' : 'Sin datos' }}
                                     </td>
-                                    <td>{{ secondsLabel(group.age_seconds) }}</td>
-                                    <td>
+                                    <td data-label="Hace">{{ secondsLabel(group.age_seconds) }}</td>
+                                    <td data-label="Trabajo en ejecución">
                                         <template v-if="group.activity === 'busy'">
                                             <span class="cdh-mono">{{ group.job ?? 'trabajo' }}</span>
                                             <span class="d-block small text-body-secondary">
@@ -296,8 +296,8 @@ onMounted(load);
                                         </template>
                                         <span v-else class="text-body-secondary">—</span>
                                     </td>
-                                    <td>{{ groupPending(group) ?? 'sin medición' }}</td>
-                                    <td>{{ secondsLabel(groupOldest(group)) }}</td>
+                                    <td data-label="Pendientes">{{ groupPending(group) ?? 'sin medición' }}</td>
+                                    <td data-label="Antigüedad">{{ secondsLabel(groupOldest(group)) }}</td>
                                 </tr>
                             </tbody>
                         </table>

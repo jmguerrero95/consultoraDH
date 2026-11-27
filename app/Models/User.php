@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Domain\Users\UserStatus;
+use Carbon\CarbonInterface;
 use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
@@ -58,6 +59,13 @@ class User extends Authenticatable
         $defaults = [
             'in_app' => true,
             'push' => true,
+            'push_tasks' => true,
+            'push_support' => true,
+            'push_documents' => true,
+            'push_reports_ai' => true,
+            'push_system' => true,
+            'push_privacy_mode' => false,
+            'push_quiet_hours_enabled' => false,
             'telegram_task_reminders' => false,
             'telegram_report_ready' => false,
         ];
@@ -71,14 +79,93 @@ class User extends Authenticatable
         return $defaults[$channel] ?? false;
     }
 
+    public function notificationPreferenceString(string $key, string $default): string
+    {
+        $preferences = $this->notification_preferences;
+
+        if (is_array($preferences) && is_string($preferences[$key] ?? null) && $preferences[$key] !== '') {
+            return $preferences[$key];
+        }
+
+        return $default;
+    }
+
+    public function allowsPushCategory(?string $category = null): bool
+    {
+        if (! $this->notificationPreference('push')) {
+            return false;
+        }
+
+        if ($category === null || $category === '') {
+            return true;
+        }
+
+        $key = match ($category) {
+            'tasks' => 'push_tasks',
+            'support' => 'push_support',
+            'documents' => 'push_documents',
+            'reports_ai' => 'push_reports_ai',
+            'system' => 'push_system',
+            default => null,
+        };
+
+        return $key === null ? true : $this->notificationPreference($key);
+    }
+
+    public function prefersPrivatePush(): bool
+    {
+        return $this->notificationPreference('push_privacy_mode');
+    }
+
+    public function isInPushQuietHours(?CarbonInterface $now = null): bool
+    {
+        if (! $this->notificationPreference('push_quiet_hours_enabled')) {
+            return false;
+        }
+
+        $start = $this->notificationPreferenceString('push_quiet_start', '20:00');
+        $end = $this->notificationPreferenceString('push_quiet_end', '07:00');
+
+        if (! preg_match('/^(\d{2}):(\d{2})$/', $start, $sm) || ! preg_match('/^(\d{2}):(\d{2})$/', $end, $em)) {
+            return false;
+        }
+
+        $tz = config('app.timezone', 'America/Bogota') ?: 'America/Bogota';
+        $local = ($now ?? now())->copy()->setTimezone($tz);
+        $currentMinutes = ((int) $local->format('H')) * 60 + (int) $local->format('i');
+        $startMinutes = ((int) $sm[1]) * 60 + (int) $sm[2];
+        $endMinutes = ((int) $em[1]) * 60 + (int) $em[2];
+
+        if ($startMinutes === $endMinutes) {
+            return false;
+        }
+
+        // Overnight window (e.g. 20:00 -> 07:00)
+        if ($startMinutes > $endMinutes) {
+            return $currentMinutes >= $startMinutes || $currentMinutes < $endMinutes;
+        }
+
+        // Same-day window (e.g. 12:00 -> 14:00)
+        return $currentMinutes >= $startMinutes && $currentMinutes < $endMinutes;
+    }
+
     /**
-     * @return array<string, bool>
+     * @return array<string, bool|string>
      */
     public function notificationPreferenceMap(): array
     {
         return [
             'in_app' => $this->notificationPreference('in_app'),
             'push' => $this->notificationPreference('push'),
+            'push_tasks' => $this->notificationPreference('push_tasks'),
+            'push_support' => $this->notificationPreference('push_support'),
+            'push_documents' => $this->notificationPreference('push_documents'),
+            'push_reports_ai' => $this->notificationPreference('push_reports_ai'),
+            'push_system' => $this->notificationPreference('push_system'),
+            'push_privacy_mode' => $this->notificationPreference('push_privacy_mode'),
+            'push_quiet_hours_enabled' => $this->notificationPreference('push_quiet_hours_enabled'),
+            'push_quiet_start' => $this->notificationPreferenceString('push_quiet_start', '20:00'),
+            'push_quiet_end' => $this->notificationPreferenceString('push_quiet_end', '07:00'),
             'telegram_task_reminders' => $this->notificationPreference('telegram_task_reminders'),
             'telegram_report_ready' => $this->notificationPreference('telegram_report_ready'),
         ];

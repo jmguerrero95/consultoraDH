@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from 'vue';
-import { useRouter } from 'vue-router';
+import { RouterLink, useRouter } from 'vue-router';
+import AppAlert from '@/components/ui/AppAlert.vue';
+import AppEmptyState from '@/components/ui/AppEmptyState.vue';
+import AppLoading from '@/components/ui/AppLoading.vue';
 import { api } from '@/services/api';
 
 interface Conversation {
@@ -35,8 +38,8 @@ const filters = ref<InboxFilters>({
 
 const statusOptions = [
   { value: 'open', label: 'Abierta' },
-  { value: 'waiting_staff', label: 'Esperando staff' },
-  { value: 'waiting_client', label: 'Esperando cliente' },
+  { value: 'waiting_staff', label: 'En revisión' },
+  { value: 'waiting_client', label: 'Esperando tu respuesta' },
   { value: 'resolved', label: 'Resuelta' },
   { value: 'closed', label: 'Cerrada' },
 ];
@@ -111,8 +114,8 @@ function openConversation(conversation: Conversation) {
 
 const STATUS_LABELS: Record<string, string> = {
   open: 'Abierta',
-  waiting_staff: 'Esperando staff',
-  waiting_client: 'Esperando cliente',
+  waiting_staff: 'En revisión',
+  waiting_client: 'Esperando tu respuesta',
   resolved: 'Resuelta',
   closed: 'Cerrada',
 };
@@ -137,31 +140,27 @@ const priorityLabel = (priority?: string | null) =>
 
 /**
  * Badge colours that actually exist.
- *
- * These maps returned `bg-gray-100 text-gray-800` — Tailwind class names, in a Bootstrap
- * project with no Tailwind build — so every badge on the list rendered with no background
- * at all. They are Bootstrap utilities now.
  */
 const statusBadgeClass = (status?: string | null) => {
   const classes: Record<string, string> = {
-    open: 'bg-secondary text-white',
-    waiting_staff: 'bg-warning text-dark',
-    waiting_client: 'bg-info text-white',
-    resolved: 'bg-success text-white',
-    closed: 'bg-light text-dark border',
+    open: 'cdh-badge--neutral',
+    waiting_staff: 'cdh-badge--warning',
+    waiting_client: 'cdh-badge--info',
+    resolved: 'cdh-badge--success',
+    closed: 'cdh-badge--neutral',
   };
 
-  return (status && classes[status]) || 'bg-secondary text-white';
+  return (status && classes[status]) || 'cdh-badge--neutral';
 };
 
 const priorityBadgeClass = (priority?: string | null) => {
   const classes: Record<string, string> = {
-    normal: 'bg-light text-dark border',
-    high: 'bg-warning text-dark',
-    urgent: 'bg-danger text-white',
+    normal: 'cdh-badge--neutral',
+    high: 'cdh-badge--warning',
+    urgent: 'cdh-badge--danger',
   };
 
-  return (priority && classes[priority]) || 'bg-light text-dark border';
+  return (priority && classes[priority]) || 'cdh-badge--neutral';
 };
 
 const formatRelativeTime = (dateString?: string | null) => {
@@ -186,21 +185,31 @@ const formatRelativeTime = (dateString?: string | null) => {
 </script>
 
 <template>
-  <div class="portal-support-inbox">
-    <div class="d-flex justify-content-between align-items-center mb-4">
-      <h1 class="h3 mb-0">Mis conversaciones de soporte</h1>
-      <button class="btn btn-primary" @click="_router.push('/portal/soporte/nueva')">
-        <i class="bi bi-plus-lg me-1"></i> Nueva conversación
-      </button>
+  <div class="portal-support-inbox cdh-stack-4">
+    <div class="cdh-page-header mb-0">
+      <div>
+        <h1 class="cdh-page-header__title">Mis conversaciones de soporte</h1>
+        <p class="cdh-page-header__subtitle">Consulte sus tickets o inicie una nueva consulta con nuestro equipo.</p>
+      </div>
+      <div>
+        <button type="button" class="btn btn-primary" @click="_router.push('/portal/soporte/nueva')">
+          <i class="bi bi-plus-lg me-1" aria-hidden="true"></i> Nueva conversación
+        </button>
+      </div>
     </div>
 
     <!-- Filtros -->
-    <div class="card mb-4">
-      <div class="card-body">
-        <div class="row g-3">
-          <div class="col-md-4">
-            <label class="form-label">Estado</label>
-            <select class="form-select" v-model="filters.status" @change="onFilterChange">
+    <div class="cdh-card">
+      <div class="cdh-card__body">
+        <div class="row g-3 align-items-end">
+          <div class="col-12 col-sm-6 col-md-4">
+            <label class="form-label" for="portal-support-status">Estado</label>
+            <select
+              id="portal-support-status"
+              class="form-select"
+              v-model="filters.status"
+              @change="onFilterChange"
+            >
               <option value="">Todos</option>
               <option v-for="s in statusOptions" :key="s.value" :value="s.value">{{ s.label }}</option>
             </select>
@@ -210,72 +219,80 @@ const formatRelativeTime = (dateString?: string | null) => {
     </div>
 
     <!-- Lista de conversaciones -->
-    <div v-if="loading" class="text-center py-5">
-      <div class="spinner-border text-primary" role="status">
-        <span class="visually-hidden">Cargando...</span>
+    <AppLoading v-if="loading" label="Cargando conversaciones..." />
+
+    <AppAlert v-else-if="error" variant="danger" :message="error" />
+
+    <AppEmptyState
+      v-else-if="conversations.length === 0"
+      icon="bi-chat-dots"
+      title="No hay conversaciones"
+      description="No encontramos conversaciones que coincidan con el filtro seleccionado."
+      action-label="Nueva conversación"
+      action-to="/portal/soporte/nueva"
+    />
+
+    <div v-else class="cdh-card">
+      <div class="cdh-table-wrap">
+        <table class="cdh-table">
+          <thead>
+            <tr>
+              <th scope="col">Asunto</th>
+              <th scope="col">Cola</th>
+              <th scope="col">Estado</th>
+              <th scope="col">Prioridad</th>
+              <th scope="col">Último mensaje</th>
+              <th scope="col" class="cdh-num">No leídos</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="c in conversations"
+              :key="c.id"
+              class="cursor-pointer"
+              :class="{ 'is-unread': c.unread_count > 0 }"
+              @click="openConversation(c)"
+            >
+              <td data-label="Asunto">
+                <RouterLink :to="`/portal/soporte/${c.id}`" class="cdh-link fw-semibold" @click.stop>
+                  {{ c.subject }}
+                </RouterLink>
+              </td>
+              <td data-label="Cola">{{ c.queue?.name || '—' }}</td>
+              <td data-label="Estado">
+                <span class="cdh-badge" :class="statusBadgeClass(c.status)">
+                  {{ statusLabel(c.status) }}
+                </span>
+              </td>
+              <td data-label="Prioridad">
+                <span class="cdh-badge" :class="priorityBadgeClass(c.priority)">
+                  {{ priorityLabel(c.priority) }}
+                </span>
+              </td>
+              <td data-label="Último mensaje" class="cdh-muted">
+                {{ formatRelativeTime(c.last_message_at) }}
+              </td>
+              <td data-label="No leídos" class="cdh-num">
+                <span v-if="c.unread_count > 0" class="cdh-badge cdh-badge--info">{{ c.unread_count }}</span>
+                <span v-else class="cdh-muted">0</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-    </div>
-
-    <div v-else-if="error" class="alert alert-danger">
-      {{ error }}
-    </div>
-
-    <div v-else-if="conversations.length === 0" class="text-center py-5">
-      <i class="bi bi-inbox display-1 text-muted"></i>
-      <p class="text-muted mt-3">No hay conversaciones que coincidan con los filtros</p>
-    </div>
-
-    <div v-else class="table-responsive">
-      <table class="table table-hover align-middle">
-        <thead class="table-light">
-          <tr>
-            <th>Asunto</th>
-            <th class="d-none d-md-table-cell">Cola</th>
-            <th class="text-center" style="width: 120px;">Estado</th>
-            <th class="text-center" style="width: 120px;">Prioridad</th>
-            <th class="text-center" style="width: 150px;">Último mensaje</th>
-            <th class="text-center" style="width: 80px;">No leídos</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="c in conversations" :key="c.id" @click="openConversation(c)" class="cursor-pointer" :class="{ 'table-primary': c.unread_count > 0 }">
-            <td>
-              <strong>{{ c.subject }}</strong>
-            </td>
-            <td class="d-none d-md-table-cell">{{ c.queue?.name || '—' }}</td>
-            <td class="text-center">
-              <span :class="statusBadgeClass(c.status)" class="badge px-2 py-1">
-                {{ statusLabel(c.status) }}
-              </span>
-            </td>
-            <td class="text-center">
-              <span :class="priorityBadgeClass(c.priority)" class="badge px-2 py-1">
-                {{ priorityLabel(c.priority) }}
-              </span>
-            </td>
-            <td class="text-center text-muted small">
-              {{ formatRelativeTime(c.last_message_at) }}
-            </td>
-            <td class="text-center">
-              <span v-if="c.unread_count > 0" class="badge bg-primary rounded-pill">{{ c.unread_count }}</span>
-              <span v-else class="text-muted">0</span>
-            </td>
-          </tr>
-        </tbody>
-      </table>
     </div>
 
     <!-- Paginación -->
     <nav v-if="pagination.last_page > 1" aria-label="Paginación">
-      <ul class="pagination justify-content-center">
+      <ul class="pagination justify-content-center mb-0">
         <li class="page-item" :class="{ disabled: pagination.current_page === 1 }">
-          <button class="page-link" @click="onPageChange(pagination.current_page - 1)" :disabled="pagination.current_page === 1">&laquo;</button>
+          <button type="button" class="page-link" @click="onPageChange(pagination.current_page - 1)" :disabled="pagination.current_page === 1">&laquo;</button>
         </li>
         <li v-for="p in paginationRange" :key="p" :class="{ 'page-item': true, active: pagination.current_page === p }">
-          <button class="page-link" @click="onPageChange(p)">{{ p }}</button>
+          <button type="button" class="page-link" @click="onPageChange(p)">{{ p }}</button>
         </li>
         <li class="page-item" :class="{ disabled: pagination.current_page === pagination.last_page }">
-          <button class="page-link" @click="onPageChange(pagination.current_page + 1)" :disabled="pagination.current_page === pagination.last_page">&raquo;</button>
+          <button type="button" class="page-link" @click="onPageChange(pagination.current_page + 1)" :disabled="pagination.current_page === pagination.last_page">&raquo;</button>
         </li>
       </ul>
     </nav>
@@ -283,11 +300,11 @@ const formatRelativeTime = (dateString?: string | null) => {
 </template>
 
 <style scoped>
-.cursor-pointer:hover {
-  background-color: rgba(0, 0, 0, 0.03);
+.cursor-pointer {
+  cursor: pointer;
 }
 
-.table-primary {
-  background-color: rgba(13, 110, 253, 0.1) !important;
+.is-unread td {
+  background-color: var(--cdh-primary-soft);
 }
 </style>

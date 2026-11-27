@@ -40,7 +40,7 @@ final class ClientProfileUpdateRequestController extends Controller
             $query->where('status', $request->string('status')->toString());
         }
 
-        $requests = $query->paginate(min($request->integer('per_page', 20), 100));
+        $requests = $query->paginate(max(1, min($request->integer('per_page', 20), 100)));
 
         return response()->json([
             'data' => $requests->map(fn (ClientProfileUpdateRequest $r): array => $this->present($r))->all(),

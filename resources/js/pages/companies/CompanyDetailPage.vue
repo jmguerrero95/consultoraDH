@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 
 import AppAlert from '@/components/ui/AppAlert.vue';
@@ -7,6 +7,7 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppEmptyState from '@/components/ui/AppEmptyState.vue';
 import AppLoading from '@/components/ui/AppLoading.vue';
 import AppModal from '@/components/ui/AppModal.vue';
+import { fecha } from '@/composables/useFormatters';
 import { businessApi } from '@/services/api';
 import { ApiError } from '@/services/http';
 import { useAuthStore } from '@/stores/auth';
@@ -89,17 +90,10 @@ async function load(): Promise<void> {
 }
 
 onMounted(load);
+watch(id, () => void load());
 
 function formatDate(value: string | null): string {
-    if (value === null || value === '') {
-        return '—';
-    }
-
-    const parsed = new Date(value);
-
-    return Number.isNaN(parsed.getTime())
-        ? value
-        : parsed.toLocaleDateString('es-CO', { year: 'numeric', month: '2-digit', day: '2-digit' });
+    return fecha(value);
 }
 
 /**

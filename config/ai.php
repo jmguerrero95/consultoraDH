@@ -339,6 +339,27 @@ return [
             'data_policy' => env('OPENCODE_ZEN_DATA_POLICY', 'training'),
             'enabled' => (bool) env('OPENCODE_ZEN_ENABLED', false),
         ],
+
+        // Additional independent free-tier OpenAI-compatible providers verified
+        // to require NO credit card and carry zero billing risk when no payment
+        // method is linked. Inactive until API key + free model list are set.
+        // All default conservatively to `training` (fail-closed) until the
+        // operator verifies current free-tier terms.
+        //
+        // Deliberately excluded (Rule 3 — free-only, no credit card):
+        //   - Cerebras: requires a credit card to issue/copy an API key.
+        //   - SambaNova: returns HTTP 402 requiring a payment method.
+        //   - Mistral AI: returns HTTP 402 (`billing_no_api_budget_configured`) on Free plan.
+        //   - GitHub Models: retired on 2026-07-30.
+        'cohere' => [
+            'base_url' => env('COHERE_BASE_URL', 'https://api.cohere.ai/compatibility/v1'),
+            'api_key' => env('COHERE_API_KEY'),
+            'models' => $csv(env('COHERE_MODELS')),
+            'priority' => (int) env('COHERE_PRIORITY', 170),
+            'capabilities' => ['chat', 'tools'],
+            'data_policy' => env('COHERE_DATA_POLICY') ?: 'training',
+            'enabled' => (bool) env('COHERE_ENABLED', true),
+        ],
     ],
 
     /*
@@ -350,6 +371,17 @@ return [
      */
     'privacy' => [
         'allow_training_providers' => (bool) env('AI_ALLOW_TRAINING_PROVIDERS', false),
+    ],
+
+    /*
+     * Routing strategy for conserving free-tier quotas.
+     *
+     * When `prefer_training_for_public` is enabled, public turns without client
+     * data prefer `training` providers first so `standard` (no-training) quotas
+     * stay reserved for private business turns.
+     */
+    'routing' => [
+        'prefer_training_for_public' => (bool) env('AI_PREFER_TRAINING_FOR_PUBLIC', false),
     ],
 
     /*
@@ -369,6 +401,7 @@ return [
         'cloudflare' => ['rpm' => (int) env('CLOUDFLARE_AI_RPM', 0), 'rpd' => (int) env('CLOUDFLARE_AI_RPD', 0)],
         'gemini' => ['rpm' => (int) env('GEMINI_RPM', 0), 'rpd' => (int) env('GEMINI_RPD', 0)],
         'opencode_zen' => ['rpm' => (int) env('OPENCODE_ZEN_RPM', 0), 'rpd' => (int) env('OPENCODE_ZEN_RPD', 0)],
+        'cohere' => ['rpm' => (int) env('COHERE_RPM', 0), 'rpd' => (int) env('COHERE_RPD', 0)],
     ],
 
     /*
@@ -399,6 +432,7 @@ return [
         'credential_cooldown_seconds' => (int) env('AI_HEALTH_CREDENTIAL_COOLDOWN_SECONDS', 600),
         'credential_max_cooldown_seconds' => (int) env('AI_HEALTH_CREDENTIAL_MAX_COOLDOWN_SECONDS', 86400),
         'success_ttl_seconds' => (int) env('AI_HEALTH_SUCCESS_TTL_SECONDS', 900),
+        'tools_demonstrated_ttl_seconds' => (int) env('AI_HEALTH_TOOLS_DEMONSTRATED_TTL_SECONDS', 21600),
     ],
 
     /*

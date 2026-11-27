@@ -522,11 +522,31 @@ async function loadAll(): Promise<void> {
 
 onMounted(() => void loadAll());
 watch(settledRuleSearch, () => {
+    if (!canViewCutoffs.value) {
+        return;
+    }
+    if (rulePage.value !== 1) {
+        rulePage.value = 1;
+    } else {
+        void loadRules();
+    }
+});
+watch(rulePage, () => {
     if (canViewCutoffs.value) {
         void loadRules();
     }
 });
 watch(settledRateSearch, () => {
+    if (!canViewRates.value) {
+        return;
+    }
+    if (ratePage.value !== 1) {
+        ratePage.value = 1;
+    } else {
+        void loadRates();
+    }
+});
+watch(ratePage, () => {
     if (canViewRates.value) {
         void loadRates();
     }
@@ -829,7 +849,7 @@ watch(tab, () => void loadAll());
                     placeholder="Buscar cliente"
                     autocomplete="off"
                 />
-                <select id="rule-client" v-model="ruleForm.clientId" class="form-control">
+                <select id="rule-client" v-model="ruleForm.clientId" class="form-select">
                     <option :value="null" disabled>Seleccione un cliente</option>
                     <option v-for="client in ruleClientOptions" :key="client.id" :value="client.id">
                         {{ client.label }}
@@ -838,20 +858,11 @@ watch(tab, () => void loadAll());
                 <LookupFeedback
                     :loading="ruleClientsLoading"
                     :failed="ruleClientsFailed"
+                    :has-results="ruleClientOptions.length > 0"
                     empty="clientes"
                 />
             </div>
 
-            <!--
-                Shown for a `client` scope too: the exception is client **and** company, and
-                an operator who could not see this field had no way to say which employer it
-                was for.
-
-                The client's own select is labelled "Cliente" and not "Cliente y empresa" on
-                purpose. Naming a client field after the pair it belongs to made it read as
-                though choosing a client here also chose the employer, which is what the field
-                directly below it is for.
-            -->
             <div v-if="ruleForm.scope === 'company' || ruleForm.scope === 'client'" class="mb-3">
                 <label class="cdh-form-label" for="rule-company">Empresa</label>
                 <input
@@ -860,9 +871,10 @@ watch(tab, () => void loadAll());
                     class="form-control form-control-sm mb-2"
                     type="search"
                     placeholder="Buscar empresa"
+                    aria-label="Buscar empresa"
                     autocomplete="off"
                 />
-                <select id="rule-company" v-model="ruleForm.companyId" class="form-control">
+                <select id="rule-company" v-model="ruleForm.companyId" class="form-select">
                     <option :value="null" disabled>Seleccione una empresa</option>
                     <option v-for="company in ruleCompanyOptions" :key="company.id" :value="company.id">
                         {{ company.label }}
@@ -871,6 +883,7 @@ watch(tab, () => void loadAll());
                 <LookupFeedback
                     :loading="ruleCompaniesLoading"
                     :failed="ruleCompaniesFailed"
+                    :has-results="ruleCompanyOptions.length > 0"
                     empty="empresas"
                 />
             </div>
@@ -999,13 +1012,18 @@ watch(tab, () => void loadAll());
                     placeholder="Buscar cliente"
                     autocomplete="off"
                 />
-                <select id="rate-client" v-model="rateForm.clientId" class="form-control">
+                <select id="rate-client" v-model="rateForm.clientId" class="form-select">
                     <option :value="null" disabled>Seleccione un cliente</option>
                     <option v-for="client in rateClientOptions" :key="client.id" :value="client.id">
                         {{ client.label }}
                     </option>
                 </select>
-                <LookupFeedback :loading="rateClientsLoading" :failed="rateClientsFailed" empty="clientes" />
+                <LookupFeedback
+                    :loading="rateClientsLoading"
+                    :failed="rateClientsFailed"
+                    :has-results="rateClientOptions.length > 0"
+                    empty="clientes"
+                />
             </div>
 
             <div class="mb-3">
@@ -1016,9 +1034,10 @@ watch(tab, () => void loadAll());
                     class="form-control form-control-sm mb-2"
                     type="search"
                     placeholder="Buscar empresa"
+                    aria-label="Buscar empresa"
                     autocomplete="off"
                 />
-                <select id="rate-company" v-model="rateForm.companyId" class="form-control">
+                <select id="rate-company" v-model="rateForm.companyId" class="form-select">
                     <option :value="null" disabled>Seleccione una empresa</option>
                     <option v-for="company in rateCompanyOptions" :key="company.id" :value="company.id">
                         {{ company.label }}
@@ -1027,6 +1046,7 @@ watch(tab, () => void loadAll());
                 <LookupFeedback
                     :loading="rateCompaniesLoading"
                     :failed="rateCompaniesFailed"
+                    :has-results="rateCompanyOptions.length > 0"
                     empty="empresas"
                 />
             </div>

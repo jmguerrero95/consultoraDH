@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Jobs\SendWebPushNotification;
 use App\Models\PushSubscription;
 use App\Models\User;
 use App\Services\Integrations\IntegrationConfig;
@@ -77,7 +78,7 @@ class WebPushService
 
         return $this->webPush = new WebPush([
             'VAPID' => [
-                'subject' => config('services.webpush.subject', 'mailto:support@consultora-dh.local'),
+                'subject' => $config->vapidSubject(),
                 'publicKey' => $publicKey,
                 'privateKey' => $privateKey,
             ],
@@ -92,27 +93,114 @@ class WebPushService
     public function sendNotification(User $user, string $title, string $body, array $data = []): void
     {
         $data['user_id'] = $user->id;
+        $type = is_string($data['type'] ?? null) ? $data['type'] : null;
+        $category = is_string($data['category'] ?? null) ? $data['category'] : $this->inferCategory($type);
 
-        // A reminder carries two signed actions. The device posts them back to
-        // say "I displayed this" and "I dismissed this". Neither is inferred
-        // from the push service accepting the message: a 201 from the push
-        // endpoint is not a person seeing anything.
-        if (isset($data['task_id'])) {
-            $data['ack_url'] = URL::temporarySignedRoute(
-                'api.push.reminders.ack',
-                now()->addDays(self::ACTION_LINK_TTL_DAYS),
-                ['task' => (int) $data['task_id'], 'user' => $user->id],
-            );
+        if ($type !== 'push_test') {
+            if (! $user->allowsPushCategory($category)) {
+                return;
+            }
 
-            $data['dismiss_url'] = URL::temporarySignedRoute(
-                'api.push.reminders.dismiss',
+            $bypassQuiet = (bool) ($data['bypass_quiet_hours'] ?? false) || $type === 'sla_breach';
+            if (! $bypassQuiet && $user->isInPushQuietHours()) {
+                return;
+            }
+        }
+
+        // Only operational task reminders carry signed reminder action links.
+        if ($type === 'task_reminder' && isset($data['task_id'])) {
+            $routeParams = ['task' => (int) $data['task_id'], 'user' => $user->id];
+            $expires = now()->addDays(self::ACTION_LINK_TTL_DAYS);
+
+            $data['ack_url'] = URL::temporarySignedRoute('api.push.reminders.ack', $expires, $routeParams);
+            $data['dismiss_url'] = URL::temporarySignedRoute('api.push.reminders.dismiss', $expires, $routeParams);
+            $data['snooze_url'] = URL::temporarySignedRoute('api.push.reminders.snooze', $expires, [...$routeParams, 'minutes' => 15]);
+            $data['complete_url'] = URL::temporarySignedRoute('api.push.reminders.complete', $expires, $routeParams);
+        }
+
+        // Support alerts carry a signed quick "Marcar leído" action.
+        if (in_array($type, ['support_message', 'support_assigned', 'sla_warning', 'sla_breach', 'portal_support_reply'], true)
+            && isset($data['conversation_id'])) {
+            $data['mark_read_url'] = URL::temporarySignedRoute(
+                'api.push.support.read',
                 now()->addDays(self::ACTION_LINK_TTL_DAYS),
-                ['task' => (int) $data['task_id'], 'user' => $user->id],
+                ['conversation' => (int) $data['conversation_id'], 'user' => $user->id],
             );
         }
 
-        foreach ($this->activeSubscriptions($user) as $subscription) {
-            $this->sendToSubscription($subscription, $title, $body, $data);
+        // Lock-screen privacy mode: redact titles/subjects when user opted in.
+        if ($type !== 'push_test' && $user->prefersPrivatePush()) {
+            $title = is_string($data['private_title'] ?? null) && $data['private_title'] !== ''
+                ? $data['private_title']
+                : $this->defaultPrivateTitle($category);
+            $body = is_string($data['private_body'] ?? null) && $data['private_body'] !== ''
+                ? $data['private_body']
+                : 'Tienes una nueva actualización en Consultora DH. Toca para ver los detalles.';
+        }
+
+        $subscriptions = $this->activeSubscriptions($user);
+
+        if ($subscriptions->isEmpty()) {
+            return;
+        }
+
+        if ($subscriptions->count() === 1) {
+            $this->sendToSubscription($subscriptions->first(), $title, $body, $data);
+
+            return;
+        }
+
+        $client = $this->client();
+
+        if ($client === null) {
+            return;
+        }
+
+        $payload = $this->payload($title, $body, $data);
+        $options = $this->deliveryOptions($data);
+        $byEndpoint = [];
+
+        foreach ($subscriptions as $subscription) {
+            try {
+                $endpoint = decrypt($subscription->endpoint);
+                $byEndpoint[$endpoint] = $subscription;
+
+                $client->queueNotification(
+                    WebPushSubscription::create([
+                        'endpoint' => $endpoint,
+                        'publicKey' => decrypt($subscription->p256dh),
+                        'authToken' => decrypt($subscription->auth),
+                    ]),
+                    $payload,
+                    $options,
+                );
+            } catch (\Throwable $e) {
+                Log::error('Web Push queue failed', [
+                    'subscription_id' => $subscription->id,
+                    'user_id' => $subscription->user_id,
+                    'error_class' => $e::class,
+                ]);
+            }
+        }
+
+        try {
+            foreach ($client->flush() as $sent) {
+                if (! $sent instanceof MessageSentReport) {
+                    continue;
+                }
+
+                $endpoint = $sent->getEndpoint();
+                $subscription = $byEndpoint[$endpoint] ?? null;
+
+                if ($subscription !== null) {
+                    $this->classify($subscription, $sent);
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::error('Web Push batch flush failed', [
+                'user_id' => $user->id,
+                'error_class' => $e::class,
+            ]);
         }
     }
 
@@ -151,7 +239,11 @@ class WebPushService
                 'authToken' => decrypt($subscription->auth),
             ]);
 
-            $client->queueNotification($webPushSubscription, $this->payload($title, $body, $data));
+            $client->queueNotification(
+                $webPushSubscription,
+                $this->payload($title, $body, $data),
+                $this->deliveryOptions($data),
+            );
 
             $report = null;
 
@@ -187,16 +279,90 @@ class WebPushService
      */
     public function sendTest(PushSubscription $subscription, string $title, string $body): array
     {
-        return $this->sendToSubscription($subscription, $title, $body, ['url' => '/settings/notifications']);
+        return $this->sendToSubscription($subscription, $title, $body, [
+            'type' => 'push_test',
+            'tag' => 'push-test-'.$subscription->id,
+            'renotify' => true,
+            'require_interaction' => false,
+            'urgency' => 'high',
+            'ttl' => 300,
+            'url' => '/settings/notifications',
+            'actions' => [
+                ['action' => 'open', 'title' => 'Abrir ajustes'],
+                ['action' => 'dismiss', 'title' => 'Entendido'],
+            ],
+        ]);
     }
 
     public function sendToAllStaff(string $title, string $body, array $data = []): void
     {
-        $staffUsers = User::where('account_type', 'staff')->where('status', 'active')->get();
+        $staffIds = User::query()
+            ->where('account_type', 'staff')
+            ->where('status', 'active')
+            ->pluck('id');
 
-        foreach ($staffUsers as $user) {
-            $this->sendNotification($user, $title, $body, $data);
+        foreach ($staffIds as $userId) {
+            SendWebPushNotification::dispatch((int) $userId, $title, $body, $data);
         }
+    }
+
+    private function inferCategory(?string $type): ?string
+    {
+        return match ($type) {
+            'task_reminder', 'task_assigned' => 'tasks',
+            'support_message', 'support_assigned', 'sla_warning', 'sla_breach', 'portal_support_reply' => 'support',
+            'document_uploaded', 'document_requested', 'document_reviewed', 'profile_update_request', 'portal_profile_reviewed' => 'documents',
+            'report_ready', 'ai_task_completed' => 'reports_ai',
+            'automation_alert', 'import_ready' => 'system',
+            default => null,
+        };
+    }
+
+    private function defaultPrivateTitle(?string $category): string
+    {
+        return match ($category) {
+            'tasks' => 'Recordatorio de tarea · Consultora DH',
+            'support' => 'Actualización en soporte · Consultora DH',
+            'documents' => 'Actividad en documentos · Consultora DH',
+            'reports_ai' => 'Resultado disponible · Consultora DH',
+            'system' => 'Alerta del sistema · Consultora DH',
+            default => 'Nuevo aviso · Consultora DH',
+        };
+    }
+
+    /**
+     * @return list<int>
+     */
+    private function vibratePattern(?string $type): array
+    {
+        return match ($type) {
+            'sla_breach' => [250, 100, 250, 100, 250],
+            'task_reminder', 'sla_warning', 'support_message', 'support_assigned', 'portal_support_reply' => [180, 80, 180],
+            default => [120],
+        };
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     * @return array{TTL: int, urgency: string}
+     */
+    private function deliveryOptions(array $data): array
+    {
+        $type = is_string($data['type'] ?? null) ? $data['type'] : null;
+        $isUrgent = in_array($type, ['task_reminder', 'sla_breach', 'sla_warning', 'support_message', 'portal_support_reply', 'push_test'], true);
+
+        $ttl = is_int($data['ttl'] ?? null)
+            ? max(60, min(2419200, $data['ttl']))
+            : ($isUrgent ? 3600 : 86400);
+
+        $urgency = is_string($data['urgency'] ?? null) && in_array($data['urgency'], ['very-low', 'low', 'normal', 'high'], true)
+            ? $data['urgency']
+            : ($isUrgent ? 'high' : 'normal');
+
+        return [
+            'TTL' => $ttl,
+            'urgency' => $urgency,
+        ];
     }
 
     /**
@@ -204,20 +370,79 @@ class WebPushService
      */
     private function payload(string $title, string $body, array $data): string
     {
+        $type = is_string($data['type'] ?? null) ? $data['type'] : null;
+        $hasSnooze = isset($data['snooze_url']) && is_string($data['snooze_url']) && $data['snooze_url'] !== '';
+        $hasComplete = isset($data['complete_url']) && is_string($data['complete_url']) && $data['complete_url'] !== '';
+        $hasMarkRead = isset($data['mark_read_url']) && is_string($data['mark_read_url']) && $data['mark_read_url'] !== '';
+        $hasDismiss = isset($data['dismiss_url']) && is_string($data['dismiss_url']) && $data['dismiss_url'] !== '';
+
+        $tag = is_string($data['tag'] ?? null) && $data['tag'] !== ''
+            ? $data['tag']
+            : match ($type) {
+                'task_reminder', 'task_assigned' => isset($data['task_id']) ? 'task-'.(int) $data['task_id'] : null,
+                'ai_task_completed' => isset($data['ai_task_id']) ? 'ai-task-'.(int) $data['ai_task_id'] : null,
+                'support_message', 'support_assigned', 'sla_breach', 'sla_warning', 'portal_support_reply' => isset($data['conversation_id']) ? 'support-conv-'.(int) $data['conversation_id'] : null,
+                'report_ready' => isset($data['generated_report_id']) ? 'report-ready-'.(int) $data['generated_report_id'] : null,
+                'import_ready' => isset($data['import_id']) ? 'import-'.(int) $data['import_id'] : null,
+                default => null,
+            };
+
+        $requireInteraction = array_key_exists('require_interaction', $data)
+            ? (bool) $data['require_interaction']
+            : in_array($type, ['task_reminder', 'sla_breach'], true);
+
+        $renotify = array_key_exists('renotify', $data)
+            ? (bool) $data['renotify']
+            : ($tag !== null && in_array($type, ['task_reminder', 'sla_breach', 'sla_warning', 'support_message', 'portal_support_reply', 'push_test'], true));
+
+        if (is_array($data['actions'] ?? null) && $data['actions'] !== []) {
+            $actions = $data['actions'];
+        } elseif ($hasSnooze && $hasComplete) {
+            $actions = [
+                ['action' => 'snooze', 'title' => 'Posponer 15m'],
+                ['action' => 'complete', 'title' => 'Completar'],
+            ];
+        } elseif ($hasMarkRead) {
+            $actions = [
+                ['action' => 'open', 'title' => 'Abrir chat'],
+                ['action' => 'mark_read', 'title' => 'Marcar leído'],
+            ];
+        } elseif ($hasDismiss) {
+            $actions = [
+                ['action' => 'open', 'title' => 'Ver'],
+                ['action' => 'dismiss', 'title' => 'Descartar'],
+            ];
+        } else {
+            $openTitle = match ($type) {
+                'document_uploaded', 'document_requested', 'document_reviewed', 'profile_update_request', 'portal_profile_reviewed' => 'Revisar ahora',
+                'report_ready', 'ai_task_completed' => 'Ver resultado',
+                'task_assigned' => 'Ver tarea',
+                'import_ready' => 'Abrir importación',
+                'automation_alert' => 'Ver ejecución',
+                default => 'Abrir',
+            };
+            $actions = [['action' => 'open', 'title' => $openTitle]];
+        }
+
         return (string) json_encode([
             'title' => $title,
             'body' => $body,
             'icon' => '/icons/icon-192x192.png',
             'badge' => '/icons/badge-72x72.png',
+            'vibrate' => $this->vibratePattern($type),
             'url' => $data['url'] ?? null,
-            'taskId' => $data['task_id'] ?? null,
+            'type' => $type,
+            'tag' => $tag,
+            'renotify' => $renotify,
+            'timestamp' => now()->getTimestampMs(),
+            'taskId' => $data['task_id'] ?? $data['ai_task_id'] ?? null,
             'ackUrl' => $data['ack_url'] ?? null,
             'dismissUrl' => $data['dismiss_url'] ?? null,
-            'actions' => [
-                ['action' => 'open', 'title' => 'Ver'],
-                ['action' => 'dismiss', 'title' => 'Descartar'],
-            ],
-            'requireInteraction' => true,
+            'snoozeUrl' => $data['snooze_url'] ?? null,
+            'completeUrl' => $data['complete_url'] ?? null,
+            'markReadUrl' => $data['mark_read_url'] ?? null,
+            'actions' => $actions,
+            'requireInteraction' => $requireInteraction,
         ]);
     }
 

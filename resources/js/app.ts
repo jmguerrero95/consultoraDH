@@ -4,6 +4,7 @@ import { createApp } from 'vue';
 import App from '@/App.vue';
 import { router } from '@/router';
 import { usePWAInstallation } from '@/composables/usePWAInstallation';
+import { initPwaLifecycle } from '@/composables/usePwaLifecycle';
 
 /**
  * Consultora DH - front-end entry point.
@@ -46,21 +47,9 @@ app.use(createPinia());
 app.use(router);
 
 /*
- * Register the service worker for the PWA.
- *
- * Only in a production build. During development the document is served by Vite and
- * every asset comes from the dev server, while a registered worker keeps answering
- * navigations and cached build assets from an earlier session — which is how a
- * developer ends up looking at a page whose bundle is not the one on disk.
+ * Initialize the Service Worker update lifecycle, offline indicator and outbox
+ * rejection toast listener.
  */
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
-    window.addEventListener('load', () => {
-        navigator.serviceWorker
-            .register('/sw.js')
-            .catch((error) => {
-                console.error('Service Worker registration failed:', error);
-            });
-    });
-}
+initPwaLifecycle();
 
 app.mount('#app');

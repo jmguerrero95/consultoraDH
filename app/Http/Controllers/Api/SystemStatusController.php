@@ -56,7 +56,7 @@ final class SystemStatusController extends Controller
                 'name' => config('app.name'),
                 'version' => config('app.version'),
                 'environment' => $this->environmentLabel(),
-                'debug' => app()->isLocal() || app()->environment('testing'),
+                'debug' => (bool) config('app.debug'),
                 'url' => config('app.url'),
             ],
             'locale' => [

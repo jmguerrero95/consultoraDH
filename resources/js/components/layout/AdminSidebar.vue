@@ -9,79 +9,142 @@ import { puedeEntrar } from '@/router/permissions';
 import type { RouteRecordNormalized } from 'vue-router';
 
 /**
- * Primary navigation.
+ * Primary navigation grouped by office workflow.
  *
- * Entries are derived from the router's own metadata, so a new screen appears
- * in the sidebar by declaring `meta.nav` and nothing else. Entries the current
- * user may not open are filtered out; the server checks them again regardless.
+ * Entries are derived from the router's own metadata, filtered by RBAC
+ * permissions, and organised into 5 clear groups so non-technical office staff
+ * can find any module at a glance without scrolling through a flat wall of links.
  */
+const props = withDefaults(
+    defineProps<{
+        collapsed?: boolean;
+    }>(),
+    {
+        collapsed: false,
+    },
+);
+
+const emit = defineEmits<{
+    close: [];
+    'toggle-collapse': [];
+}>();
+
 const auth = useAuthStore();
 const route = useRoute();
-// The injected router, not a module singleton, so the component is testable and
-// has no hidden dependency on how the application was bootstrapped.
 const router = useRouter();
 
 const appVersion = computed(
     () => document.querySelector<HTMLMetaElement>('meta[name="app-version"]')?.content ?? '0.0.0',
 );
 
+type NavGroupKey = 'principal' | 'directorio' | 'finanzas' | 'gestion' | 'sistema';
+
+const GROUP_ORDER: { key: NavGroupKey; label: string }[] = [
+    { key: 'principal', label: 'Principal' },
+    { key: 'directorio', label: 'Clientes y empresas' },
+    { key: 'finanzas', label: 'Cartera y pagos' },
+    { key: 'gestion', label: 'Gestión diaria' },
+    { key: 'sistema', label: 'Sistema' },
+];
+
 const entries = computed(() => {
-    // The shell is the route record that owns the authenticated screens: it is
-    // the one that both requires a session and has children. Looking a child up
-    // by name instead would silently return a leaf, and the menu would be empty.
     const layout = router
         .getRoutes()
         .find((record) => record.children.length > 0 && record.meta.requiresAuth === true);
 
     const children = (layout?.children ?? []) as RouteRecordNormalized[];
 
-    // The shell is only reachable behind the navigation guard, but rendering
-    // nothing for an unauthenticated store means a routing mistake cannot
-    // expose the menu.
     if (auth.user === null) {
         return [];
     }
 
     return children
         .filter((record) => record.meta.nav !== undefined)
-        // Every entry declares the permission it needs, so a new screen appears
-        // in the menu by adding its route record and nothing else.
         .filter((record) =>
             puedeEntrar(record.meta, (permission) => auth.can(permission)),
         )
         .sort((a, b) => (a.meta.nav?.order ?? 0) - (b.meta.nav?.order ?? 0));
 });
 
-/** Highlight the section the user is currently in. */
+const groupedEntries = computed(() => {
+    return GROUP_ORDER.map((group) => ({
+        key: group.key,
+        label: group.label,
+        items: entries.value.filter((entry) => (entry.meta.nav?.group ?? 'principal') === group.key),
+    })).filter((group) => group.items.length > 0);
+});
+
+/** Highlight both the exact route and any nested detail/form/settings child route. */
 function isActive(name: RouteRecordNormalized['name']): boolean {
-    return route.name === name;
+    if (route.name === name) {
+        return true;
+    }
+
+    return typeof route.meta.navParent === 'string' && route.meta.navParent === String(name);
 }
 </script>
 
 <template>
     <div class="cdh-sidebar__header">
-        <RouterLink to="/" class="cdh-wordmark cdh-wordmark--light cdh-wordmark--sm">
+        <RouterLink
+            to="/"
+            class="cdh-wordmark cdh-wordmark--light cdh-wordmark--sm"
+            :title="props.collapsed ? 'Consultora DH · Inicio' : undefined"
+        >
             <AppWordmark light compact hide-descriptor />
         </RouterLink>
+
+        <button
+            type="button"
+            class="cdh-sidebar__close"
+            aria-label="Cerrar menú"
+            @click="emit('close')"
+        >
+            <i class="bi bi-x-lg" aria-hidden="true" />
+        </button>
+
+        <button
+            type="button"
+            class="cdh-sidebar__collapse"
+            :aria-label="props.collapsed ? 'Expandir menú lateral' : 'Contraer menú lateral'"
+            :title="props.collapsed ? 'Expandir menú' : 'Contraer menú'"
+            @click="emit('toggle-collapse')"
+        >
+            <i
+                class="bi"
+                :class="props.collapsed ? 'bi-layout-sidebar-inset' : 'bi-layout-sidebar'"
+                aria-hidden="true"
+            />
+        </button>
     </div>
 
     <nav class="cdh-sidebar__nav" aria-label="Navegación principal">
-        <p class="cdh-sidebar__section-label">Plataforma</p>
-
-        <RouterLink
-            v-for="entry in entries"
-            :key="String(entry.name)"
-            :to="{ name: entry.name }"
-            class="cdh-nav-link"
-            :class="{ 'cdh-nav-link--active': isActive(entry.name) }"
-            :aria-current="isActive(entry.name) ? 'page' : undefined"
+        <div
+            v-for="group in groupedEntries"
+            :key="group.key"
+            class="cdh-sidebar__group"
         >
-            <i class="bi" :class="entry.meta.nav?.icon" aria-hidden="true" />
-            <span>{{ entry.meta.nav?.label }}</span>
-        </RouterLink>
+            <p class="cdh-sidebar__section-label">{{ group.label }}</p>
+
+            <RouterLink
+                v-for="entry in group.items"
+                :key="String(entry.name)"
+                :to="{ name: entry.name }"
+                class="cdh-nav-link"
+                :class="{
+                    'cdh-nav-link--active': isActive(entry.name),
+                    'cdh-nav-link--featured': entry.name === 'asistente',
+                }"
+                :aria-current="isActive(entry.name) ? 'page' : undefined"
+                :title="props.collapsed ? entry.meta.nav?.label : undefined"
+            >
+                <i class="bi" :class="entry.meta.nav?.icon" aria-hidden="true" />
+                <span class="cdh-nav-link__label">{{ entry.meta.nav?.label }}</span>
+            </RouterLink>
+        </div>
     </nav>
 
     <div class="cdh-sidebar__footer">
-        <p class="mb-0">Consultora DH · v{{ appVersion }}</p>
+        <p class="mb-0 cdh-sidebar__version">Consultora DH · v{{ appVersion }}</p>
     </div>
 </template>

@@ -160,6 +160,52 @@ final class TelegramController extends Controller
         ]);
     }
 
+    /**
+     * Enqueue a repeatable test message to the authenticated employee's own
+     * bound Telegram chat. Rate-limited per user at the route level.
+     */
+    public function testPersonal(Request $request): JsonResponse
+    {
+        $user = $request->user();
+
+        if ($user === null
+            || $user->status !== UserStatus::Active
+            || $user->account_type !== 'staff') {
+            return response()->json(['message' => 'Solo una cuenta de personal activa puede probar su chat.'], 403);
+        }
+
+        $endpoint = TelegramEndpoint::query()
+            ->where('user_id', $user->id)
+            ->where('enabled', true)
+            ->first();
+
+        if ($endpoint === null) {
+            return response()->json(['message' => 'Primero vincule su chat personal de Telegram.'], 422);
+        }
+
+        if (! $this->integrations->telegramConfigured()) {
+            return response()->json(['message' => 'El bot de Telegram no está configurado en este entorno.'], 503);
+        }
+
+        $dedupeKey = 'telegram-personal-test:'.$endpoint->id.':'.bin2hex(random_bytes(12));
+        $safeName = htmlspecialchars($user->name, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8');
+
+        SendTelegramMessage::dispatch(
+            $endpoint->id,
+            "✅ <b>Prueba de conexión exitosa</b>\n\nHola {$safeName}, tu chat de Telegram está conectado con Consultora DH.\nEscribe /resumen o /ayuda para empezar.",
+            $dedupeKey,
+            null,
+            null,
+            null,
+            (int) $user->id,
+        );
+
+        return response()->json([
+            'message' => 'Mensaje de prueba encolado hacia tu chat personal de Telegram.',
+            'dedupe_key' => $dedupeKey,
+        ], 202);
+    }
+
     /* ---------------------------------------------------------------------
      | Administrative destinations
      | ------------------------------------------------------------------ */
@@ -411,17 +457,33 @@ final class TelegramController extends Controller
             return response()->json(['message' => 'Telegram rechazó el registro del webhook. '.$e->getMessage()], 502);
         }
 
+        // Best-effort: publish the `/` command menu in Telegram so staff can
+        // discover commands right inside the chat bar.
+        $commandsSynced = false;
+        try {
+            $this->telegram->setMyCommands(TelegramBotService::botCommands());
+            $commandsSynced = true;
+        } catch (\Throwable $e) {
+            Log::warning('Telegram setMyCommands failed after setWebhook', [
+                'error_class' => $e::class,
+            ]);
+        }
+
         // Telegram answered that it accepted this value: the new secret is the
         // one the webhook will receive from now on.
         $this->integrations->confirmTelegramWebhookSecret($request->user());
 
         $this->audit->record(AuditAction::TelegramWebhookRegistered, $request->user(), [
             'expected_url' => $url,
+            'commands_synced' => $commandsSynced,
         ]);
 
         return response()->json([
-            'message' => 'Webhook registrado.',
+            'message' => $commandsSynced
+                ? 'Webhook registrado y menú de comandos actualizado en Telegram.'
+                : 'Webhook registrado.',
             'expected_url' => $url,
+            'commands_synced' => $commandsSynced,
         ]);
     }
 

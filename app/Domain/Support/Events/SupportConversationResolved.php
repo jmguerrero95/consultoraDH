@@ -44,6 +44,11 @@ class SupportConversationResolved implements AuditableEvent, ShouldBroadcast, Su
         ];
     }
 
+    public function broadcastAs(): string
+    {
+        return 'conversation.resolved';
+    }
+
     public function broadcastWith(): array
     {
         return [

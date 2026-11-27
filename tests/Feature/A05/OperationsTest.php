@@ -99,7 +99,34 @@ it('returns calendar events within a valid range', function (): void {
     );
 
     expect($events)->toHaveCount(1)
-        ->and($events[0]['type'])->toBe('task_due');
+        ->and($events[0]['type'])->toBe('task_due')
+        ->and($events[0]['date'])->toBe('2025-03-15');
+});
+
+it('sorts multiple mixed-date calendar events without Carbon strcmp TypeError', function (): void {
+    OperationalTask::factory()->create([
+        'assigned_to' => $this->operator->id,
+        'title' => 'Tarea con vencimiento y recordatorio',
+        'due_on' => '2025-03-20',
+        'reminder_at' => '2025-03-10 09:00:00',
+        'status' => TaskStatus::Pending,
+    ]);
+
+    OperationalTask::factory()->create([
+        'assigned_to' => $this->operator->id,
+        'title' => 'Segunda tarea del mes',
+        'due_on' => '2025-03-05',
+        'reminder_at' => null,
+        'status' => TaskStatus::Pending,
+    ]);
+
+    $response = $this->actingAs($this->operator)
+        ->getJson('/api/calendar?start=2025-03-01&end=2025-03-31')
+        ->assertOk();
+
+    $dates = collect($response->json('events'))->pluck('date')->all();
+
+    expect($dates)->toBe(['2025-03-05', '2025-03-10', '2025-03-20']);
 });
 
 it('enforces permissions on novelty and task mutations', function (): void {

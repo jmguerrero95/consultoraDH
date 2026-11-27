@@ -68,11 +68,21 @@ class SendTelegramMessage implements ShouldQueue
 
     private const STATUS_SUPPRESSED = 'suppressed';
 
+    /** Telegram's hard character limit for a single sendMessage text body. */
+    private const MAX_TEXT_LENGTH = 4096;
+
+    /**
+     * @param  array<string, mixed>|null  $replyMarkup
+     */
     public function __construct(
         public int $endpointId,
         public string $message,
         public ?string $dedupeKey = null,
         public ?int $automationActionRunId = null,
+        public ?array $replyMarkup = null,
+        public ?int $conversationId = null,
+        public ?int $recipientUserId = null,
+        public bool $htmlMode = true,
     ) {}
 
     public function handle(IntegrationConfig $integrations): void
@@ -107,13 +117,15 @@ class SendTelegramMessage implements ShouldQueue
         }
 
         $dedupeKey = $this->dedupeKey ?? "telegram_{$endpoint->id}_".hash('sha256', $this->message);
+        $recipientUserId = $this->recipientUserId ?? ($endpoint->user_id !== null ? (int) $endpoint->user_id : null);
+        $conversationId = $this->conversationId ?? ($endpoint->conversation_id !== null ? (int) $endpoint->conversation_id : null);
 
         // Claim the key before sending, not after. Asking whether a 'sent' row
         // exists and only then inserting is a check-then-act race: two workers
         // running the same escalation both read "not sent yet" and both post to
         // the chat. The unique index on dedupe_key is what actually decides the
         // winner, so the claim has to be the insert itself.
-        $delivery = $this->claimDedupeKey($dedupeKey);
+        $delivery = $this->claimDedupeKey($dedupeKey, $conversationId, $recipientUserId);
 
         if ($delivery === null) {
             Log::info('Telegram message already delivered or in flight', ['dedupe_key' => $dedupeKey]);
@@ -142,14 +154,37 @@ class SendTelegramMessage implements ShouldQueue
             return;
         }
 
+        $safeText = mb_strlen($this->message) > self::MAX_TEXT_LENGTH
+            ? mb_substr($this->message, 0, self::MAX_TEXT_LENGTH - 1).'…'
+            : $this->message;
+
+        $payload = [
+            'chat_id' => $endpoint->chat_id,
+            'text' => $safeText,
+            'disable_web_page_preview' => true,
+        ];
+
+        if ($this->htmlMode) {
+            $payload['parse_mode'] = 'HTML';
+        }
+
+        if ($this->replyMarkup !== null && $this->replyMarkup !== []) {
+            $payload['reply_markup'] = $this->replyMarkup;
+        }
+
         try {
             $response = Http::timeout(10)
-                ->post("https://api.telegram.org/bot{$token}/sendMessage", [
-                    'chat_id' => $endpoint->chat_id,
-                    'text' => $this->message,
-                    'parse_mode' => 'HTML',
-                    'disable_web_page_preview' => true,
-                ]);
+                ->post("https://api.telegram.org/bot{$token}/sendMessage", $payload);
+
+            // If Telegram rejects unescaped HTML entities in a caller's text,
+            // fall back once to plain text so an operational alert is not lost.
+            if ($this->htmlMode
+                && $response->status() === 400
+                && $this->isEntityParseError($response->json())) {
+                unset($payload['parse_mode']);
+                $response = Http::timeout(10)
+                    ->post("https://api.telegram.org/bot{$token}/sendMessage", $payload);
+            }
         } catch (\Throwable $e) {
             // The request may have reached Telegram before the connection
             // broke. Repeating it could post the message twice, so the row is
@@ -199,13 +234,22 @@ class SendTelegramMessage implements ShouldQueue
         }
 
         if ($status === 429) {
-            // "Too many requests" says the message was not accepted; waiting and
-            // trying the same delivery again is safe and is what the provider
-            // asks for.
+            // "Too many requests" says the message was not accepted; waiting
+            // for Telegram's requested `retry_after` and trying again is safe.
+            $retryAfter = $this->retryAfterSeconds($response->json());
             $this->settle($delivery, self::STATUS_FAILED, 'telegram_rate_limited');
             $this->recordOutcome('failed', 'telegram_rate_limited');
 
-            Log::warning('Telegram rate limited the message', ['endpoint_id' => $endpoint->id]);
+            Log::warning('Telegram rate limited the message', [
+                'endpoint_id' => $endpoint->id,
+                'retry_after' => $retryAfter,
+            ]);
+
+            if ($this->job !== null) {
+                $this->release($retryAfter);
+
+                return;
+            }
 
             throw new \RuntimeException('Telegram rate limited the message.');
         }
@@ -231,6 +275,28 @@ class SendTelegramMessage implements ShouldQueue
         }
 
         return isset($json['error_code']) && is_int($json['error_code']) ? $json['error_code'] : null;
+    }
+
+    private function isEntityParseError(mixed $json): bool
+    {
+        if (! is_array($json)) {
+            return false;
+        }
+
+        $description = strtolower((string) ($json['description'] ?? ''));
+
+        return str_contains($description, "can't parse entities")
+            || str_contains($description, 'unsupported start tag')
+            || str_contains($description, 'unexpected end tag');
+    }
+
+    private function retryAfterSeconds(mixed $json): int
+    {
+        if (is_array($json) && isset($json['parameters']['retry_after']) && is_numeric($json['parameters']['retry_after'])) {
+            return max(2, min(120, (int) $json['parameters']['retry_after']));
+        }
+
+        return 10;
     }
 
     /**
@@ -314,8 +380,11 @@ class SendTelegramMessage implements ShouldQueue
      * so every later query in that transaction fails too. Asking the database
      * to decline the insert keeps the transaction usable either way.
      */
-    private function claimDedupeKey(string $dedupeKey): ?SupportDelivery
-    {
+    private function claimDedupeKey(
+        string $dedupeKey,
+        ?int $conversationId = null,
+        ?int $recipientUserId = null,
+    ): ?SupportDelivery {
         $abandonedBefore = now()->subSeconds(self::ABANDONED_AFTER_SECONDS);
 
         // A stale `sending` row is not evidence that nothing was sent: the
@@ -369,6 +438,8 @@ class SendTelegramMessage implements ShouldQueue
             'channel' => 'telegram',
             'status' => self::STATUS_PENDING,
             'dedupe_key' => $dedupeKey,
+            'conversation_id' => $conversationId,
+            'recipient_user_id' => $recipientUserId,
             'attempts' => 0,
             'created_at' => now(),
             'updated_at' => now(),

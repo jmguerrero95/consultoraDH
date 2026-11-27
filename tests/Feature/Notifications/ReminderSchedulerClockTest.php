@@ -90,21 +90,23 @@ it('sends the first reminder at minute 09:01 and retries once five minutes later
 
     Notification::assertSentToTimes($operator, TaskReminderNotification::class, 1);
 
-    // 09:06: the retry, and only it.
+    // 09:06: the retry, and only it. A technical retry is Push-only (asserted
+    // by the WebPushService mock expecting 2 calls), so the inbox row count
+    // remains at 1 rather than duplicating the visible reminder.
     $this->travelTo(Carbon::parse('2026-10-25 09:06:00'));
     Artisan::call('operations:dispatch-reminders');
 
     expect($task->fresh()->reminder_attempts)->toBe(1);
 
-    Notification::assertSentToTimes($operator, TaskReminderNotification::class, 2);
+    Notification::assertSentToTimes($operator, TaskReminderNotification::class, 1);
 
     // Same minute: the occurrence is idempotent.
     Artisan::call('operations:dispatch-reminders');
 
-    Notification::assertSentToTimes($operator, TaskReminderNotification::class, 2);
+    Notification::assertSentToTimes($operator, TaskReminderNotification::class, 1);
 
     $this->travelTo(Carbon::parse('2026-10-25 09:07:00'));
     Artisan::call('operations:dispatch-reminders');
 
-    Notification::assertSentToTimes($operator, TaskReminderNotification::class, 2);
+    Notification::assertSentToTimes($operator, TaskReminderNotification::class, 1);
 });

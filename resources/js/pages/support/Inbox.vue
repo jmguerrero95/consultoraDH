@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount, computed, watch } from 'vue';
-import { useRouter } from 'vue-router';
+import { RouterLink, useRouter } from 'vue-router';
+import AppAlert from '@/components/ui/AppAlert.vue';
+import AppEmptyState from '@/components/ui/AppEmptyState.vue';
+import AppLoading from '@/components/ui/AppLoading.vue';
+import FilterBar from '@/components/ui/FilterBar.vue';
 import { api } from '@/services/api';
+import { useAuthStore } from '@/stores/auth';
 
 interface Conversation {
   id: number;
@@ -17,10 +22,10 @@ interface Conversation {
 }
 
 interface InboxFilters {
-  queue?: number;
+  queue?: number | '';
   assigned_to_me?: boolean;
   unassigned?: boolean;
-  assignee?: number;
+  assignee?: number | '';
   status?: string;
   priority?: string;
   sla_state?: string;
@@ -31,6 +36,9 @@ interface InboxFilters {
 }
 
 const router = useRouter();
+const auth = useAuthStore();
+const canReply = computed(() => auth.can('support.reply'));
+const canAssign = computed(() => auth.can('support.assign'));
 
 const conversations = ref<Conversation[]>([]);
 const loading = ref(false);
@@ -41,13 +49,13 @@ const pagination = ref({ current_page: 1, last_page: 1, total: 0, per_page: 25 }
 let requestId = 0;
 
 const filters = ref<InboxFilters>({
-  queue: undefined,
+  queue: '',
   assigned_to_me: false,
   unassigned: false,
-  assignee: undefined,
-  status: undefined,
-  priority: undefined,
-  sla_state: undefined,
+  assignee: '',
+  status: '',
+  priority: '',
+  sla_state: '',
   unread: false,
   client_search: '',
   page: 1,
@@ -59,7 +67,7 @@ const assignees = ref<{ id: number; name: string }[]>([]);
 
 const statusOptions = [
   { value: 'open', label: 'Abierta' },
-  { value: 'waiting_staff', label: 'Esperando staff' },
+  { value: 'waiting_staff', label: 'Esperando equipo' },
   { value: 'waiting_client', label: 'Esperando cliente' },
   { value: 'resolved', label: 'Resuelta' },
   { value: 'closed', label: 'Cerrada' },
@@ -70,6 +78,34 @@ const priorityOptions = [
   { value: 'high', label: 'Alta' },
   { value: 'urgent', label: 'Urgente' },
 ];
+
+const activeSecondaryFilterCount = computed(() => {
+  let n = 0;
+  if (filters.value.queue) n++;
+  if (filters.value.assignee) n++;
+  if (filters.value.status) n++;
+  if (filters.value.priority) n++;
+  if (filters.value.assigned_to_me) n++;
+  if (filters.value.unassigned) n++;
+  if (filters.value.unread) n++;
+  return n;
+});
+
+const hasAnyFilters = computed(
+  () => activeSecondaryFilterCount.value > 0 || Boolean(filters.value.client_search?.trim()),
+);
+
+function clearFilters() {
+  filters.value.queue = '';
+  filters.value.assignee = '';
+  filters.value.status = '';
+  filters.value.priority = '';
+  filters.value.assigned_to_me = false;
+  filters.value.unassigned = false;
+  filters.value.unread = false;
+  filters.value.client_search = '';
+  onFilterChange();
+}
 
 const paginationRange = computed(() => {
   const last = pagination.value.last_page;
@@ -92,7 +128,9 @@ const paginationRange = computed(() => {
 
 onMounted(() => {
   loadQueues();
-  loadAssignees();
+  if (canAssign.value) {
+    loadAssignees();
+  }
   loadConversations();
 });
 
@@ -203,7 +241,7 @@ function openConversation(conversation: Conversation) {
 const statusLabel = (status?: string | null) => {
   const labels: Record<string, string> = {
     open: 'Abierta',
-    waiting_staff: 'Esperando staff',
+    waiting_staff: 'Esperando equipo',
     waiting_client: 'Esperando cliente',
     resolved: 'Resuelta',
     closed: 'Cerrada',
@@ -284,164 +322,177 @@ const formatRelativeTime = (dateString?: string | null) => {
 </script>
 
 <template>
-  <div class="support-inbox">
-    <div class="d-flex justify-content-between align-items-center mb-4">
-      <h1 class="h3 mb-0">Bandeja de Soporte</h1>
-      <button class="btn btn-primary" @click="router.push('/soporte/nueva')">
-        <i class="bi bi-plus-lg me-1"></i> Nueva conversación
-      </button>
+  <div class="support-inbox cdh-stack-4">
+    <div class="cdh-page-header mb-0">
+      <div>
+        <h1 class="cdh-page-header__title">Bandeja de soporte</h1>
+        <p class="cdh-page-header__subtitle">Atienda conversaciones de clientes, colas y asignaciones del equipo.</p>
+      </div>
+      <div>
+        <button v-if="canReply" type="button" class="btn btn-primary" @click="router.push('/soporte/nueva')">
+          <i class="bi bi-plus-lg me-1" aria-hidden="true"></i> Nueva conversación
+        </button>
+      </div>
     </div>
 
     <!-- Filtros -->
-    <div class="card mb-4">
-      <div class="card-body">
-        <div class="row g-3">
-          <div class="col-md-3">
-            <label class="form-label">Cola</label>
-            <select class="form-select" v-model="filters.queue" @change="onFilterChange">
-              <option value="">Todas</option>
-              <option v-for="q in queues" :key="q.id" :value="q.id">{{ q.name }}</option>
-            </select>
-          </div>
+    <FilterBar
+      label="Filtros de soporte"
+      :active-count="activeSecondaryFilterCount"
+      :has-filters="hasAnyFilters"
+      @clear="clearFilters"
+    >
+      <template #search>
+        <div class="input-group">
+          <span class="input-group-text bg-white"><i class="bi bi-search" aria-hidden="true" /></span>
+          <input
+            type="search"
+            class="form-control"
+            placeholder="Buscar cliente por nombre o documento..."
+            v-model="filters.client_search"
+          >
+        </div>
+      </template>
 
-          <div class="col-md-3">
-            <label class="form-label">Asignado</label>
-            <select class="form-select" v-model="filters.assignee" @change="onFilterChange">
-              <option value="">Todos</option>
-              <option v-for="a in assignees" :key="a.id" :value="a.id">{{ a.name }}</option>
-            </select>
-          </div>
+      <div class="row g-3 w-100">
+        <div class="col-12 col-sm-6 col-md-3">
+          <label class="form-label" for="support-filter-queue">Cola</label>
+          <select id="support-filter-queue" class="form-select" v-model="filters.queue" @change="onFilterChange">
+            <option value="">Todas</option>
+            <option v-for="q in queues" :key="q.id" :value="q.id">{{ q.name }}</option>
+          </select>
+        </div>
 
-          <div class="col-md-2">
-            <label class="form-label">Estado</label>
-            <select class="form-select" v-model="filters.status" @change="onFilterChange">
-              <option value="">Todos</option>
-              <option v-for="s in statusOptions" :key="s.value" :value="s.value">{{ s.label }}</option>
-            </select>
-          </div>
+        <div v-if="canAssign" class="col-12 col-sm-6 col-md-3">
+          <label class="form-label" for="support-filter-assignee">Asignado</label>
+          <select id="support-filter-assignee" class="form-select" v-model="filters.assignee" @change="onFilterChange">
+            <option value="">Todos</option>
+            <option v-for="a in assignees" :key="a.id" :value="a.id">{{ a.name }}</option>
+          </select>
+        </div>
 
-          <div class="col-md-2">
-            <label class="form-label">Prioridad</label>
-            <select class="form-select" v-model="filters.priority" @change="onFilterChange">
-              <option value="">Todas</option>
-              <option v-for="p in priorityOptions" :key="p.value" :value="p.value">{{ p.label }}</option>
-            </select>
-          </div>
+        <div class="col-6 col-md-3">
+          <label class="form-label" for="support-filter-status">Estado</label>
+          <select id="support-filter-status" class="form-select" v-model="filters.status" @change="onFilterChange">
+            <option value="">Todos</option>
+            <option v-for="s in statusOptions" :key="s.value" :value="s.value">{{ s.label }}</option>
+          </select>
+        </div>
 
-          <div class="col-md-2">
-            <div class="form-check mt-4">
-              <input class="form-check-input" type="checkbox" v-model="filters.assigned_to_me" id="filter-assigned" @change="onFilterChange">
-              <label class="form-check-label" for="filter-assigned">Mis asignadas</label>
-            </div>
-          </div>
+        <div class="col-6 col-md-3">
+          <label class="form-label" for="support-filter-priority">Prioridad</label>
+          <select id="support-filter-priority" class="form-select" v-model="filters.priority" @change="onFilterChange">
+            <option value="">Todas</option>
+            <option v-for="p in priorityOptions" :key="p.value" :value="p.value">{{ p.label }}</option>
+          </select>
+        </div>
 
-          <div class="col-md-2">
-            <div class="form-check mt-4">
-              <input class="form-check-input" type="checkbox" v-model="filters.unassigned" id="filter-unassigned" @change="onFilterChange">
-              <label class="form-check-label" for="filter-unassigned">Sin asignar</label>
-            </div>
+        <div class="col-12 d-flex flex-wrap gap-3 pt-1">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" v-model="filters.assigned_to_me" id="filter-assigned" @change="onFilterChange">
+            <label class="form-check-label" for="filter-assigned">Mis asignadas</label>
           </div>
-
-          <div class="col-md-2">
-            <div class="form-check mt-4">
-              <input class="form-check-input" type="checkbox" v-model="filters.unread" id="filter-unread" @change="onFilterChange">
-              <label class="form-check-label" for="filter-unread">No leídas</label>
-            </div>
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" v-model="filters.unassigned" id="filter-unassigned" @change="onFilterChange">
+            <label class="form-check-label" for="filter-unassigned">Sin asignar</label>
           </div>
-
-          <div class="col-md-12">
-            <div class="input-group">
-              <input type="text" class="form-control" placeholder="Buscar cliente..." v-model="filters.client_search">
-              <button class="btn btn-outline-secondary" type="button" @click="filters.client_search = ''; onFilterChange()" v-if="filters.client_search">
-                <i class="bi bi-x-lg"></i>
-              </button>
-            </div>
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" v-model="filters.unread" id="filter-unread" @change="onFilterChange">
+            <label class="form-check-label" for="filter-unread">No leídas</label>
           </div>
         </div>
       </div>
-    </div>
+    </FilterBar>
 
     <!-- Lista de conversaciones -->
-    <div v-if="loading" class="text-center py-5">
-      <div class="spinner-border text-primary" role="status">
-        <span class="visually-hidden">Cargando...</span>
-      </div>
-    </div>
+    <AppLoading v-if="loading" label="Cargando conversaciones..." />
 
-    <div v-else-if="error" class="alert alert-danger">
-      {{ error }}
-    </div>
+    <AppAlert v-else-if="error" variant="danger" :message="error" />
 
-    <div v-else-if="conversations.length === 0" class="text-center py-5">
-      <i class="bi bi-inbox display-1 text-muted"></i>
-      <p class="text-muted mt-3">No hay conversaciones que coincidan con los filtros</p>
-    </div>
+    <AppEmptyState
+      v-else-if="conversations.length === 0"
+      icon="bi-inbox"
+      title="No hay conversaciones"
+      description="No hay conversaciones que coincidan con los filtros seleccionados."
+      :action-label="canReply ? 'Nueva conversación' : undefined"
+      :action-to="canReply ? '/soporte/nueva' : undefined"
+    />
 
-    <div v-else class="table-responsive">
-      <table class="table table-hover align-middle">
-        <thead class="table-light">
-          <tr>
-            <th>Asunto / Cliente</th>
-            <th class="d-none d-md-table-cell">Cola</th>
-            <th class="d-none d-lg-table-cell">Asignado</th>
-            <th class="text-center" style="width: 100px;">Estado</th>
-            <th class="text-center" style="width: 100px;">Prioridad</th>
-            <th class="text-center" style="width: 120px;">Último mensaje</th>
-            <th class="text-center" style="width: 80px;">No leídos</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="c in conversations" :key="c.id" @click="openConversation(c)" class="cursor-pointer" :class="{ 'table-primary': c.unread_count > 0 }">
-            <td>
-              <div>
-                <strong>{{ c.subject }}</strong>
-                <div class="text-muted small">
-                  <template v-if="c.client">
-                    {{ c.client.first_names }} {{ c.client.last_names }}
-                    <template v-if="c.client.document_number">({{ c.client.document_number }})</template>
-                  </template>
-                  <template v-else>Sin cliente asociado</template>
+    <div v-else class="cdh-card">
+      <div class="cdh-table-wrap">
+        <table class="cdh-table">
+          <thead>
+            <tr>
+              <th scope="col">Asunto / Cliente</th>
+              <th scope="col">Cola</th>
+              <th scope="col">Asignado</th>
+              <th scope="col">Estado</th>
+              <th scope="col">Prioridad</th>
+              <th scope="col">Último mensaje</th>
+              <th scope="col" class="cdh-num">No leídos</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="c in conversations"
+              :key="c.id"
+              class="cursor-pointer"
+              :class="{ 'is-unread': c.unread_count > 0 }"
+              @click="openConversation(c)"
+            >
+              <td data-label="Asunto">
+                <div>
+                  <RouterLink :to="`/soporte/${c.id}`" class="cdh-link fw-semibold" @click.stop>
+                    {{ c.subject }}
+                  </RouterLink>
+                  <div class="cdh-muted small">
+                    <template v-if="c.client">
+                      {{ c.client.first_names }} {{ c.client.last_names }}
+                      <template v-if="c.client.document_number">({{ c.client.document_number }})</template>
+                    </template>
+                    <template v-else>Sin cliente asociado</template>
+                  </div>
                 </div>
-              </div>
-            </td>
-            <td class="d-none d-md-table-cell">{{ c.queue?.name || '—' }}</td>
-            <td class="d-none d-lg-table-cell">
-              <span v-if="c.assignee">{{ c.assignee.name }}</span>
-              <span v-else class="text-muted">Sin asignar</span>
-            </td>
-            <td class="text-center">
-              <span :class="statusBadgeClass(c.status)" class="badge px-2 py-1">
-                {{ statusLabel(c.status) }}
-              </span>
-            </td>
-            <td class="text-center">
-              <span :class="priorityBadgeClass(c.priority)" class="badge px-2 py-1">
-                {{ priorityLabel(c.priority) }}
-              </span>
-            </td>
-            <td class="text-center text-muted small">
-              {{ formatRelativeTime(c.last_message_at) }}
-            </td>
-            <td class="text-center">
-              <span v-if="c.unread_count > 0" class="badge bg-primary rounded-pill">{{ c.unread_count }}</span>
-              <span v-else class="text-muted">0</span>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+              </td>
+              <td data-label="Cola">{{ c.queue?.name || '—' }}</td>
+              <td data-label="Asignado">
+                <span v-if="c.assignee">{{ c.assignee.name }}</span>
+                <span v-else class="cdh-muted">Sin asignar</span>
+              </td>
+              <td data-label="Estado">
+                <span :class="statusBadgeClass(c.status)" class="badge px-2 py-1">
+                  {{ statusLabel(c.status) }}
+                </span>
+              </td>
+              <td data-label="Prioridad">
+                <span :class="priorityBadgeClass(c.priority)" class="badge px-2 py-1">
+                  {{ priorityLabel(c.priority) }}
+                </span>
+              </td>
+              <td data-label="Último mensaje" class="cdh-muted small">
+                {{ formatRelativeTime(c.last_message_at) }}
+              </td>
+              <td data-label="No leídos" class="cdh-num">
+                <span v-if="c.unread_count > 0" class="cdh-badge cdh-badge--info">{{ c.unread_count }}</span>
+                <span v-else class="cdh-muted">0</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <!-- Paginación -->
     <nav v-if="pagination.last_page > 1" aria-label="Paginación">
-      <ul class="pagination justify-content-center">
+      <ul class="pagination justify-content-center mb-0">
         <li class="page-item" :class="{ disabled: pagination.current_page === 1 }">
-          <button class="page-link" @click="onPageChange(pagination.current_page - 1)" :disabled="pagination.current_page === 1">&laquo;</button>
+          <button type="button" class="page-link" @click="onPageChange(pagination.current_page - 1)" :disabled="pagination.current_page === 1">&laquo;</button>
         </li>
         <li v-for="p in paginationRange" :key="p" :class="{ 'page-item': true, active: pagination.current_page === p }">
-          <button class="page-link" @click="onPageChange(p)">{{ p }}</button>
+          <button type="button" class="page-link" @click="onPageChange(p)">{{ p }}</button>
         </li>
         <li class="page-item" :class="{ disabled: pagination.current_page === pagination.last_page }">
-          <button class="page-link" @click="onPageChange(pagination.current_page + 1)" :disabled="pagination.current_page === pagination.last_page">&raquo;</button>
+          <button type="button" class="page-link" @click="onPageChange(pagination.current_page + 1)" :disabled="pagination.current_page === pagination.last_page">&raquo;</button>
         </li>
       </ul>
     </nav>
@@ -449,7 +500,11 @@ const formatRelativeTime = (dateString?: string | null) => {
 </template>
 
 <style scoped>
-.cursor-pointer:hover {
-  background-color: rgba(0, 0, 0, 0.03);
+.cursor-pointer {
+  cursor: pointer;
+}
+
+.is-unread td {
+  background-color: var(--cdh-primary-soft);
 }
 </style>

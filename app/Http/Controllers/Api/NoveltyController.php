@@ -38,7 +38,7 @@ final class NoveltyController extends Controller
             $query->where('category', $request->string('category')->toString());
         }
 
-        $novelties = $query->paginate(min($request->integer('per_page', 20), 100));
+        $novelties = $query->paginate(max(1, min($request->integer('per_page', 20), 100)));
 
         return response()->json([
             'data' => $novelties->map(fn (ClientNovelty $n): array => $this->present($n))->all(),

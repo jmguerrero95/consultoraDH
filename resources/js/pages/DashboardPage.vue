@@ -3,7 +3,6 @@ import { computed, onMounted, ref } from 'vue';
 import { RouterLink } from 'vue-router';
 
 import AppAlert from '@/components/ui/AppAlert.vue';
-import AppEmptyState from '@/components/ui/AppEmptyState.vue';
 import AppLoading from '@/components/ui/AppLoading.vue';
 import { pesos } from '@/composables/useFormatters';
 import { api } from '@/services/api';
@@ -23,6 +22,77 @@ const auth = useAuthStore();
  * people that the dashboard lies. The card is rendered as a plain stat instead.
  */
 const puedeVerPagos = computed(() => auth.can('payments.view'));
+const puedeVerEstado = computed(() => auth.can('settings.view'));
+
+interface QuickAction {
+    label: string;
+    description: string;
+    icon: string;
+    tone: 'primary' | 'success' | 'warning';
+    to: { name: string };
+}
+
+const quickActions = computed<QuickAction[]>(() => {
+    const items: QuickAction[] = [];
+
+    if (auth.can('clients.create')) {
+        items.push({
+            label: 'Nuevo cliente',
+            description: 'Registrar persona y datos de contacto',
+            icon: 'bi-person-plus',
+            tone: 'primary',
+            to: { name: 'clients.create' },
+        });
+    } else if (auth.can('clients.view')) {
+        items.push({
+            label: 'Directorio de clientes',
+            description: 'Buscar fichas y afiliaciones',
+            icon: 'bi-people',
+            tone: 'primary',
+            to: { name: 'clients' },
+        });
+    }
+
+    if (auth.can('payments.view')) {
+        items.push({
+            label: 'Pagos y conciliación',
+            description: 'Registrar o aplicar pagos recibidos',
+            icon: 'bi-cash-coin',
+            tone: 'success',
+            to: { name: 'payments' },
+        });
+    }
+
+    if (auth.can('receivables.view')) {
+        items.push({
+            label: 'Revisar cartera',
+            description: 'Saldos pendientes y vencimientos',
+            icon: 'bi-wallet2',
+            tone: 'warning',
+            to: { name: 'receivables' },
+        });
+    }
+
+    if (auth.can('ai.use')) {
+        items.push({
+            label: 'Asistente IA',
+            description: 'Consultar datos o generar informes',
+            icon: 'bi-stars',
+            tone: 'primary',
+            to: { name: 'asistente' },
+        });
+    } else if (auth.can('tasks.view') || auth.can('novelties.view')) {
+        items.push({
+            label: 'Operación diaria',
+            description: 'Tareas, novedades y calendario',
+            icon: 'bi-check2-square',
+            tone: 'primary',
+            to: { name: 'operacion' },
+        });
+    }
+
+    return items.slice(0, 4);
+});
 
 /**
  * A01 dashboard.
@@ -85,75 +155,161 @@ onMounted(load);
         </AppAlert>
 
         <div v-else-if="data" class="cdh-stack-5">
-            <!-- Real, verifiable facts. -->
-            <section aria-labelledby="summary-heading">
-                <h2 id="summary-heading" class="cdh-visually-hidden">Resumen de la sesión</h2>
+            <!-- Accesos rápidos del día (según permisos reales). -->
+            <section v-if="quickActions.length > 0" aria-labelledby="quick-actions-heading">
+                <h2 id="quick-actions-heading" class="cdh-visually-hidden">Accesos rápidos</h2>
 
-                <div class="cdh-grid-stats">
-                    <article class="cdh-stat">
-                        <p class="cdh-stat__label">
-                            <i class="bi bi-person" aria-hidden="true" />
-                            <span>Usuario</span>
-                        </p>
-                        <p class="cdh-stat__value">{{ data.user.email }}</p>
-                        <p class="cdh-stat__hint">
-                            {{ data.greeting.name }}
-                        </p>
-                    </article>
-
-                    <article class="cdh-stat">
-                        <p class="cdh-stat__label">
-                            <i class="bi bi-shield-lock" aria-hidden="true" />
-                            <span>Rol</span>
-                        </p>
-                        <p class="cdh-stat__value">{{ data.user.primary_role ?? 'Sin rol' }}</p>
-                        <p class="cdh-stat__hint">
-                            <span class="cdh-badge cdh-badge--info">
-                                {{ data.user.status === 'active' ? 'Activo' : 'Inactivo' }}
-                            </span>
-                        </p>
-                    </article>
-
-                    <article class="cdh-stat">
-                        <p class="cdh-stat__label">
-                            <i class="bi bi-clock-history" aria-hidden="true" />
-                            <span>Último ingreso</span>
-                        </p>
-                        <p class="cdh-stat__value">
-                            {{ data.user.last_login_at ?? 'Primer ingreso' }}
-                        </p>
-                    </article>
-
-                    <article class="cdh-stat">
-                        <p class="cdh-stat__label">
-                            <i class="bi bi-info-circle" aria-hidden="true" />
-                            <span>Aplicación</span>
-                        </p>
-                        <p class="cdh-stat__value">v{{ data.application.version }}</p>
-                        <p class="cdh-stat__hint">{{ data.application.environment }}</p>
-                    </article>
+                <div class="cdh-quick-actions">
+                    <RouterLink
+                        v-for="action in quickActions"
+                        :key="action.label"
+                        :to="action.to"
+                        class="cdh-quick-action"
+                    >
+                        <span
+                            class="cdh-quick-action__icon"
+                            :class="{
+                                'cdh-quick-action__icon--success': action.tone === 'success',
+                                'cdh-quick-action__icon--warning': action.tone === 'warning',
+                            }"
+                            aria-hidden="true"
+                        >
+                            <i class="bi" :class="action.icon" />
+                        </span>
+                        <span class="cdh-quick-action__body">
+                            <span class="cdh-quick-action__title">{{ action.label }}</span>
+                            <span class="cdh-quick-action__desc">{{ action.description }}</span>
+                        </span>
+                        <i class="bi bi-arrow-right cdh-quick-action__arrow" aria-hidden="true" />
+                    </RouterLink>
                 </div>
             </section>
 
-            <!--
-             | The portfolio counters. Every figure is a count against the tables
-             | themselves, so an empty database shows zeroes rather than a
-             | placeholder, and none of it is an estimate.
-             |
-             | The section is withheld entirely for a role that may not read the
-             | portfolio, because "you cannot see this" and "there is nothing here"
-             | are different statements.
-             -->
+            <!-- Posición financiera primero: es la vista prioritaria de oficina. -->
+            <section
+                v-if="data.portfolio.financial"
+                class="cdh-card"
+                aria-labelledby="financial-heading"
+            >
+                <div class="cdh-card__header">
+                    <div>
+                        <h2 id="financial-heading" class="cdh-card__title">Posición financiera</h2>
+                        <p class="cdh-card__subtitle">
+                            Saldos calculados en tiempo real sobre obligaciones y pagos registrados.
+                        </p>
+                    </div>
+                </div>
+
+                <div class="cdh-card__body">
+                    <div class="cdh-grid-stats">
+                        <RouterLink
+                            :to="{ name: 'receivables' }"
+                            class="cdh-stat cdh-stat--link"
+                            aria-label="Ver la cartera"
+                        >
+                            <p class="cdh-stat__label">
+                                <i class="bi bi-cash-stack" aria-hidden="true" />
+                                <span>Saldo por cobrar</span>
+                            </p>
+                            <p class="cdh-stat__value">
+                                ${{ pesos(data.portfolio.financial.outstanding_balance_cop) }}
+                            </p>
+                            <p class="cdh-stat__hint">
+                                {{ data.portfolio.financial.clients_with_debt }} clientes con saldo
+                            </p>
+                        </RouterLink>
+
+                        <RouterLink
+                            :to="{ name: 'receivables' }"
+                            class="cdh-stat cdh-stat--link"
+                            :class="{ 'cdh-stat--danger': data.portfolio.financial.overdue_balance_cop > 0 }"
+                            aria-label="Ver la cartera vencida"
+                        >
+                            <p class="cdh-stat__label">
+                                <i class="bi bi-exclamation-triangle" aria-hidden="true" />
+                                <span>Vencido</span>
+                            </p>
+                            <p
+                                class="cdh-stat__value"
+                                :class="{ 'cdh-danger': data.portfolio.financial.overdue_balance_cop > 0 }"
+                            >
+                                ${{ pesos(data.portfolio.financial.overdue_balance_cop) }}
+                            </p>
+                            <p class="cdh-stat__hint">Obligaciones que ya pasaron su vencimiento</p>
+                        </RouterLink>
+
+                        <RouterLink
+                            v-if="puedeVerPagos"
+                            :to="{ name: 'payments' }"
+                            class="cdh-stat cdh-stat--link cdh-stat--success"
+                            aria-label="Ver los pagos"
+                        >
+                            <p class="cdh-stat__label">
+                                <i class="bi bi-wallet2" aria-hidden="true" />
+                                <span>Recibido</span>
+                            </p>
+                            <p class="cdh-stat__value">
+                                ${{ pesos(data.portfolio.financial.total_received_cop) }}
+                            </p>
+                            <p class="cdh-stat__hint">
+                                Dinero que ha llegado, aplicado o sin aplicar
+                            </p>
+                        </RouterLink>
+
+                        <article v-else class="cdh-stat cdh-stat--success">
+                            <p class="cdh-stat__label">
+                                <i class="bi bi-wallet2" aria-hidden="true" />
+                                <span>Recibido</span>
+                            </p>
+                            <p class="cdh-stat__value">
+                                ${{ pesos(data.portfolio.financial.total_received_cop) }}
+                            </p>
+                            <p class="cdh-stat__hint">Dinero que ha llegado</p>
+                        </article>
+
+                        <article class="cdh-stat">
+                            <p class="cdh-stat__label">
+                                <i class="bi bi-check2-circle" aria-hidden="true" />
+                                <span>Aplicado a obligaciones</span>
+                            </p>
+                            <p class="cdh-stat__value">
+                                ${{ pesos(data.portfolio.financial.total_applied_cop) }}
+                            </p>
+                            <p class="cdh-stat__hint">
+                                {{ data.portfolio.financial.payments_requiring_reconciliation }} pagos por conciliar
+                            </p>
+                        </article>
+
+                        <article
+                            class="cdh-stat"
+                            :class="{ 'cdh-stat--warning': data.portfolio.financial.unallocated_credit_cop > 0 }"
+                        >
+                            <p class="cdh-stat__label">
+                                <i class="bi bi-hourglass-split" aria-hidden="true" />
+                                <span>Anticipos sin aplicar</span>
+                            </p>
+                            <p class="cdh-stat__value">
+                                ${{ pesos(data.portfolio.financial.unallocated_credit_cop) }}
+                            </p>
+                            <p class="cdh-stat__hint">
+                                Dinero recibido pendiente de asignar a una deuda
+                            </p>
+                        </article>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Portafolio de clientes, empresas y afiliaciones. -->
             <section
                 v-if="data.portfolio.visible && data.portfolio.counts"
-                class="cdh-card mb-3"
+                class="cdh-card"
                 aria-labelledby="portfolio-heading"
             >
                 <div class="cdh-card__header">
                     <div>
                         <h2 id="portfolio-heading" class="cdh-card__title">Portafolio</h2>
                         <p class="cdh-card__subtitle">
-                            Cifras calculadas sobre los registros actuales.
+                            Cifras calculadas sobre los registros activos actuales.
                         </p>
                     </div>
                 </div>
@@ -192,16 +348,6 @@ onMounted(load);
                             </p>
                         </RouterLink>
 
-                        <!--
-                            Every figure on this dashboard is withheld by the server
-                            from roles that may not read the section it describes, so a
-                            card is drawn only when its figure is actually there.
-                            Rendering a zero instead would state something about the
-                            portfolio that the role is not entitled to know, and an
-                            absent `active_clients` would be reported as "0 clientes
-                            activos", which is a false statement rather than an empty
-                            card.
-                        -->
                         <article v-if="data.portfolio.counts.active_relationships !== undefined" class="cdh-stat">
                             <p class="cdh-stat__label">
                                 <i class="bi bi-briefcase" aria-hidden="true" />
@@ -225,6 +371,7 @@ onMounted(load);
                         <article
                             v-if="data.portfolio.counts.data_quality_issues !== undefined"
                             class="cdh-stat"
+                            :class="{ 'cdh-stat--warning': data.portfolio.counts.data_quality_issues > 0 }"
                         >
                             <p class="cdh-stat__label">
                                 <i class="bi bi-exclamation-triangle" aria-hidden="true" />
@@ -244,222 +391,82 @@ onMounted(load);
                 </div>
             </section>
 
-            <section
-                v-if="data.portfolio.financial"
-                class="cdh-card mb-3"
-                aria-labelledby="financial-heading"
-            >
-                <div class="cdh-card__header">
-                    <div>
-                        <h2 id="financial-heading" class="cdh-card__title">Posición financiera</h2>
-                        <p class="cdh-card__subtitle">
-                            Calculada en el momento sobre las obligaciones y los pagos
-                            registrados. Un saldo pendiente nunca vence por dejarlo quieto.
-                        </p>
+            <!-- Información secundaria de sesión y estado (discreta al final). -->
+            <div class="cdh-grid-2">
+                <section class="cdh-card" aria-labelledby="summary-heading">
+                    <div class="cdh-card__header">
+                        <h2 id="summary-heading" class="cdh-card__title">Tu sesión</h2>
+                        <RouterLink :to="{ name: 'profile' }" class="cdh-link cdh-text-sm">
+                            Mi perfil
+                        </RouterLink>
                     </div>
-                </div>
-
-                <div class="cdh-card__body">
-                    <div class="cdh-grid-stats">
-                        <RouterLink
-                            :to="{ name: 'receivables' }"
-                            class="cdh-stat cdh-stat--link"
-                            aria-label="Ver la cartera"
-                        >
-                            <p class="cdh-stat__label">
-                                <i class="bi bi-cash-stack" aria-hidden="true" />
-                                <span>Saldo por cobrar</span>
-                            </p>
-                            <p class="cdh-stat__value">
-                                {{ pesos(data.portfolio.financial.outstanding_balance_cop) }}
-                            </p>
-                            <p class="cdh-stat__hint">
-                                {{ data.portfolio.financial.clients_with_debt }} clientes con saldo
-                            </p>
-                        </RouterLink>
-
-                        <RouterLink
-                            :to="{ name: 'receivables' }"
-                            class="cdh-stat cdh-stat--link"
-                            aria-label="Ver la cartera vencida"
-                        >
-                            <p class="cdh-stat__label">
-                                <i class="bi bi-exclamation-triangle" aria-hidden="true" />
-                                <span>Vencido</span>
-                            </p>
-                            <p
-                                class="cdh-stat__value"
-                                :class="{ 'cdh-danger': data.portfolio.financial.overdue_balance_cop > 0 }"
-                            >
-                                {{ pesos(data.portfolio.financial.overdue_balance_cop) }}
-                            </p>
-                            <p class="cdh-stat__hint">Obligaciones que ya pasaron su vencimiento</p>
-                        </RouterLink>
-
-                        <!--
-                            §41. The link target needs `payments.view`, which a role holding
-                            only `receivables.view` does not have: it was offered a navigation
-                            link that the router guard immediately refused. Rendered as a
-                            plain stat in that case, with no dead link anywhere.
-                        -->
-                        <RouterLink
-                            v-if="puedeVerPagos"
-                            :to="{ name: 'payments' }"
-                            class="cdh-stat cdh-stat--link"
-                            aria-label="Ver los pagos"
-                        >
-                            <p class="cdh-stat__label">
-                                <i class="bi bi-wallet2" aria-hidden="true" />
-                                <span>Recibido</span>
-                            </p>
-                            <p class="cdh-stat__value">
-                                {{ pesos(data.portfolio.financial.total_received_cop) }}
-                            </p>
-                            <p class="cdh-stat__hint">
-                                Dinero que ha llegado, aplicado o sin aplicar
-                            </p>
-                        </RouterLink>
-
-                        <article v-else class="cdh-stat">
-                            <p class="cdh-stat__label">
-                                <i class="bi bi-wallet2" aria-hidden="true" />
-                                <span>Recibido</span>
-                            </p>
-                            <p class="cdh-stat__value">
-                                {{ pesos(data.portfolio.financial.total_received_cop) }}
-                            </p>
-                            <p class="cdh-stat__hint">Dinero que ha llegado</p>
-                        </article>
-
-                        <!--
-                            §40. "Recaudado" was the applied figure wearing the wrong label:
-                            a payment of 300000 that had not been allocated yet read as
-                            nothing collected. Received, applied and credit are now three
-                            separate figures, because they are three separate questions.
-                        -->
-                        <article class="cdh-stat">
-                            <p class="cdh-stat__label">
-                                <i class="bi bi-check2-circle" aria-hidden="true" />
-                                <span>Aplicado a obligaciones</span>
-                            </p>
-                            <p class="cdh-stat__value">
-                                {{ pesos(data.portfolio.financial.total_applied_cop) }}
-                            </p>
-                            <p class="cdh-stat__hint">
-                                {{ data.portfolio.financial.payments_requiring_reconciliation }} pagos por
-                                conciliar
-                            </p>
-                        </article>
-
-                        <article class="cdh-stat">
-                            <p class="cdh-stat__label">
-                                <i class="bi bi-hourglass-split" aria-hidden="true" />
-                                <span>Anticipos sin aplicar</span>
-                            </p>
-                            <p class="cdh-stat__value">
-                                {{ pesos(data.portfolio.financial.unallocated_credit_cop) }}
-                            </p>
-                            <p class="cdh-stat__hint">
-                                Dinero recibido cuya deuda todavía no se ha asignado
-                            </p>
-                        </article>
+                    <div class="cdh-card__body">
+                        <div class="cdh-status-list">
+                            <div class="cdh-status-row">
+                                <span class="cdh-status-row__label">Usuario</span>
+                                <span class="cdh-status-row__value">{{ data.user.email }}</span>
+                            </div>
+                            <div class="cdh-status-row">
+                                <span class="cdh-status-row__label">Rol</span>
+                                <span class="cdh-status-row__value">
+                                    {{ data.user.primary_role ?? 'Sin rol' }}
+                                    <span class="cdh-badge cdh-badge--info ms-1">
+                                        {{ data.user.status === 'active' ? 'Activo' : 'Inactivo' }}
+                                    </span>
+                                </span>
+                            </div>
+                            <div class="cdh-status-row">
+                                <span class="cdh-status-row__label">Último ingreso</span>
+                                <span class="cdh-status-row__value">{{ data.user.last_login_at ?? 'Primer ingreso' }}</span>
+                            </div>
+                        </div>
                     </div>
-                </div>
-            </section>
+                </section>
 
-            <!-- Service connectivity: the only "system health" A01 reports. -->
-            <section class="cdh-card" aria-labelledby="services-heading">
-                <div class="cdh-card__header">
-                    <div>
+                <section v-if="puedeVerEstado" class="cdh-card" aria-labelledby="services-heading">
+                    <div class="cdh-card__header">
                         <h2 id="services-heading" class="cdh-card__title">Estado del sistema</h2>
-                        <p class="cdh-card__subtitle">
-                            Comprobación de conectividad con la infraestructura de la aplicación.
-                        </p>
+                        <RouterLink :to="{ name: 'system-status' }" class="cdh-link cdh-text-sm">
+                            Ver diagnóstico
+                        </RouterLink>
                     </div>
-                </div>
 
-                <div class="cdh-card__body">
-                    <div class="cdh-status-list">
-                        <div class="cdh-status-row">
-                            <span class="cdh-status-row__label">Base de datos</span>
-                            <span class="cdh-status-row__value">
-                                <span
-                                    class="cdh-badge"
-                                    :class="`cdh-badge--${badgeFor(data.services.database).variant}`"
-                                >
-                                    {{ badgeFor(data.services.database).label }}
+                    <div class="cdh-card__body">
+                        <div class="cdh-status-list">
+                            <div class="cdh-status-row">
+                                <span class="cdh-status-row__label">Base de datos</span>
+                                <span class="cdh-status-row__value">
+                                    <span
+                                        class="cdh-badge"
+                                        :class="`cdh-badge--${badgeFor(data.services.database).variant}`"
+                                    >
+                                        {{ badgeFor(data.services.database).label }}
+                                    </span>
                                 </span>
-                                <span class="ms-2">
-                                    {{ data.services.database.label }}
-                                    <template v-if="data.services.database.detail">
-                                        {{ data.services.database.detail }}
-                                    </template>
-                                </span>
-                            </span>
-                        </div>
+                            </div>
 
-                        <div class="cdh-status-row">
-                            <span class="cdh-status-row__label">
-                                Caché, sesiones y colas
-                            </span>
-                            <span class="cdh-status-row__value">
-                                <span
-                                    class="cdh-badge"
-                                    :class="`cdh-badge--${badgeFor(data.services.redis).variant}`"
-                                >
-                                    {{ badgeFor(data.services.redis).label }}
+                            <div class="cdh-status-row">
+                                <span class="cdh-status-row__label">Caché y colas</span>
+                                <span class="cdh-status-row__value">
+                                    <span
+                                        class="cdh-badge"
+                                        :class="`cdh-badge--${badgeFor(data.services.redis).variant}`"
+                                    >
+                                        {{ badgeFor(data.services.redis).label }}
+                                    </span>
                                 </span>
-                                <span class="ms-2">
-                                    {{ data.services.redis.label }}
-                                    <template v-if="data.services.redis.detail">
-                                        {{ data.services.redis.detail }}
-                                    </template>
+                            </div>
+
+                            <div class="cdh-status-row">
+                                <span class="cdh-status-row__label">Versión</span>
+                                <span class="cdh-status-row__value">
+                                    v{{ data.application.version }} · {{ data.application.timezone }}
                                 </span>
-                            </span>
-                        </div>
-
-                        <div class="cdh-status-row">
-                            <span class="cdh-status-row__label">Zona horaria</span>
-                            <span class="cdh-status-row__value">
-                                {{ data.application.timezone }}
-                            </span>
-                        </div>
-
-                        <div class="cdh-status-row">
-                            <span class="cdh-status-row__label">Idioma de la interfaz</span>
-                            <span class="cdh-status-row__value">
-                                {{ data.application.locale === 'es' ? 'Español' : data.application.locale }}
-                            </span>
+                            </div>
                         </div>
                     </div>
-                </div>
-            </section>
-
-            <!-- Honest empty state instead of fabricated business data. -->
-            <section class="cdh-card" aria-labelledby="modules-heading">
-                <div class="cdh-card__header">
-                    <div>
-                        <h2 id="modules-heading" class="cdh-card__title">Módulos operativos</h2>
-                        <p class="cdh-card__subtitle">
-                            Indicadores de periodos, cortes, pagos y planillas.
-                        </p>
-                    </div>
-                </div>
-
-                <div class="cdh-card__body cdh-card__body--flush">
-                    <!--
-                     | Scoped to what has NOT been built yet. A02 delivered the
-                     | portfolio, so the counters above cover it; what follows names
-                     | only the modules still to come, rather than claiming the whole
-                     | operational area is empty.
-                     -->
-                    <AppEmptyState icon="bi-clipboard-data" title="Sin indicadores operativos todavía">
-                        El portafolio de clientes, empresas y afiliaciones ya está
-                        arriba. Aquí aparecerán los indicadores de periodos, cortes,
-                        pagos y planillas a medida que se implementen esos módulos.
-                    </AppEmptyState>
-                </div>
-            </section>
+                </section>
+            </div>
         </div>
     </div>
 </template>

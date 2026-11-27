@@ -116,11 +116,16 @@ final class DocumentConverter
         ]);
 
         // The converted document is indexed like any other, so a question can
-        // be asked of the PDF that came out of the DOCX.
+        // be asked of the PDF that came out of the DOCX. Process the row we
+        // already created rather than ingestStoredFile(), which would insert a
+        // duplicate AiAttachment row for the same stored path.
         $ingestor = app(DocumentIngestor::class);
 
-        return $ingestor->ingestStoredFile($attachment->storage_path, $attachment->original_name, $user, $conversationId)
-            ?? $attachment->fresh();
+        try {
+            return $ingestor->processStoredAttachment($attachment);
+        } catch (AiToolRejected) {
+            return $attachment->fresh();
+        }
     }
 
     /**

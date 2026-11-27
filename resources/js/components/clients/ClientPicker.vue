@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
 import { businessApi } from '@/services/api'
 
 /**
@@ -233,15 +233,38 @@ watch(selectedId, async (id) => {
     }
 }, { immediate: true })
 
-// Loaded as soon as the picker appears, so the form is usable without typing first.
+const pickerId = useId()
+const inputId = computed(() => `client-picker-${pickerId}`)
+const listboxId = computed(() => `client-picker-list-${pickerId}`)
+const rootEl = useTemplateRef<HTMLDivElement>('rootEl')
+const dropdownOpen = ref(false)
+let initialLoaded = false
+
+function ensureInitialLoad(): void {
+    if (!initialLoaded && options.value.length === 0 && !loading.value) {
+        initialLoaded = true
+        void runSearch()
+    }
+}
+
+function onDocumentPointerDown(event: PointerEvent): void {
+    const target = event.target as Node | null
+
+    if (dropdownOpen.value && target !== null && !rootEl.value?.contains(target)) {
+        dropdownOpen.value = false
+    }
+}
+
 onMounted(() => {
-    void runSearch()
+    document.addEventListener('pointerdown', onDocumentPointerDown)
 })
 
 onBeforeUnmount(() => {
     if (debounce !== null) {
         clearTimeout(debounce)
     }
+
+    document.removeEventListener('pointerdown', onDocumentPointerDown)
 
     // Any in-flight answer is ignored: the component is gone.
     requestId++
@@ -251,43 +274,62 @@ defineExpose({ reload: runSearch })
 </script>
 
 <template>
-    <div>
-        <label class="form-label" :for="`client-picker-${label}`">{{ label }}</label>
+    <div ref="rootEl" class="cdh-client-picker">
+        <label class="cdh-form-label" :for="inputId">
+            {{ label }}
+            <span v-if="optional" class="cdh-text-xs cdh-text-muted fw-normal">(opcional)</span>
+        </label>
 
         <input
-            :id="`client-picker-${label}`"
+            :id="inputId"
             v-model="search"
             type="search"
-            class="form-control"
+            class="form-control form-control-sm"
             placeholder="Buscar por nombre o documento…"
             autocomplete="off"
+            role="combobox"
+            :aria-expanded="dropdownOpen && options.length > 0"
+            :aria-controls="listboxId"
+            @focus="dropdownOpen = true; ensureInitialLoad()"
+            @input="dropdownOpen = true; ensureInitialLoad()"
+            @keydown.escape="dropdownOpen = false"
         />
 
-        <p v-if="loading" class="small text-muted mt-1 mb-0">Buscando…</p>
-        <p v-else-if="error" class="small text-danger mt-1 mb-0">{{ error }}</p>
-        <p v-else-if="typed && options.length === 0" class="small text-muted mt-1 mb-0">
+        <p v-if="loading" class="cdh-form-hint mb-0" role="status">Buscando…</p>
+        <p v-else-if="error" class="cdh-form-error mb-0" role="alert">{{ error }}</p>
+        <p v-else-if="dropdownOpen && typed && options.length === 0" class="cdh-form-hint mb-0" role="status">
             No se encontraron clientes con «{{ search }}».
         </p>
 
-        <ul v-if="options.length > 0" class="list-group list-group-flush mt-1 client-picker__results">
+        <ul
+            v-if="dropdownOpen && options.length > 0"
+            :id="listboxId"
+            role="listbox"
+            class="list-group list-group-flush mt-1 client-picker__results"
+        >
             <li
                 v-for="option in options"
                 :key="option.id"
-                class="list-group-item list-group-item-action py-2"
+                role="option"
+                :aria-selected="option.id === selectedId"
+                class="list-group-item list-group-item-action client-picker__option"
                 :class="{ active: option.id === selectedId }"
-                role="button"
                 tabindex="0"
-                @click="choose(option)"
-                @keydown.enter.prevent="choose(option)"
-                @keydown.space.prevent="choose(option)"
+                @click="choose(option); dropdownOpen = false"
+                @keydown.enter.prevent="choose(option); dropdownOpen = false"
+                @keydown.space.prevent="choose(option); dropdownOpen = false"
             >
                 {{ option.label }}
             </li>
         </ul>
 
-        <div v-if="selectedId !== null" class="form-text mt-1">
-            Cliente seleccionado: {{ selectedName }}.
-            <button type="button" class="btn btn-link btn-sm p-0 align-baseline" @click="clear">
+        <div v-if="selectedId !== null" class="client-picker__selected mt-1">
+            <span>Seleccionado: <strong>{{ selectedName }}</strong></span>
+            <button
+                type="button"
+                class="cdh-btn cdh-btn--ghost cdh-btn--sm btn btn-sm"
+                @click="clear(); dropdownOpen = true"
+            >
                 Cambiar
             </button>
         </div>
@@ -295,10 +337,37 @@ defineExpose({ reload: runSearch })
 </template>
 
 <style scoped>
+.cdh-client-picker {
+    position: relative;
+}
+
 .client-picker__results {
-    max-height: 12rem;
+    max-height: 13rem;
     overflow-y: auto;
-    border: 1px solid var(--bs-border-color, #dee2e6);
-    border-radius: 0.375rem;
+    border: 1px solid var(--cdh-border-strong, #c5d0dc);
+    border-radius: var(--cdh-radius, 8px);
+    box-shadow: var(--cdh-shadow-sm);
+    background: var(--cdh-surface, #fff);
+}
+
+.client-picker__option {
+    min-height: 2.5rem;
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    font-size: var(--cdh-font-size-sm, 0.8125rem);
+}
+
+.client-picker__selected {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.35rem 0.65rem;
+    border-radius: var(--cdh-radius, 8px);
+    background: var(--cdh-primary-subtle, #eaf7ff);
+    border: 1px solid var(--cdh-primary-border, #bfe3f7);
+    font-size: var(--cdh-font-size-xs, 0.75rem);
 }
 </style>

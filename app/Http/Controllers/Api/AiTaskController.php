@@ -10,6 +10,7 @@ use App\Models\AiTask;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 
 /**
@@ -240,13 +241,25 @@ final class AiTaskController extends Controller
      */
     private function present(AiTask $task): array
     {
+        $input = is_array($task->input) ? $task->input : [];
+        $name = $input['name'] ?? null;
+
+        if (! is_string($name) || trim($name) === '') {
+            if ($task->kind === AiTask::KIND_DOCUMENT_GENERATE && is_string($input['filename'] ?? null)) {
+                $format = is_string($input['format'] ?? null) ? '.'.$input['format'] : '';
+                $name = $input['filename'].$format;
+            } elseif ($task->kind === AiTask::KIND_RESEARCH && is_string($input['question'] ?? null)) {
+                $name = Str::limit(trim($input['question']), 80);
+            }
+        }
+
         return [
             'id' => $task->id,
             'kind' => $task->kind,
             'status' => $task->status,
             'progress' => $task->progress,
             'stage' => $task->stage,
-            'name' => $task->input['name'] ?? null,
+            'name' => $name,
             'result' => $task->result,
             'error' => $task->error,
             'attempts' => $task->attempts,

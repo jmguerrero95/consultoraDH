@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use PhpOffice\PhpSpreadsheet\Reader\Xlsx as XlsxReader;
+use PhpOffice\PhpWord\Element\Table;
 use PhpOffice\PhpWord\IOFactory as PhpWordFactory;
 use Smalot\PdfParser\Parser as PdfParser;
 
@@ -359,17 +360,53 @@ final class DocumentIngestor
             $text = '';
 
             foreach ($document->getSections() as $section) {
-                foreach ($section->getElements() as $element) {
-                    if (method_exists($element, 'getText')) {
-                        $text .= $element->getText()."\n";
-                    }
-                }
+                $text .= $this->extractPhpWordElements($section->getElements());
             }
 
             return $this->cap($text);
         } finally {
             @unlink($temp);
         }
+    }
+
+    /**
+     * Recursively extract plain text from PhpWord elements, including TextRun
+     * containers and Table rows/cells that do not expose a top-level getText().
+     *
+     * @param  iterable<object>  $elements
+     */
+    private function extractPhpWordElements(iterable $elements): string
+    {
+        $out = '';
+
+        foreach ($elements as $element) {
+            if ($element instanceof Table) {
+                foreach ($element->getRows() as $row) {
+                    $cells = [];
+                    foreach ($row->getCells() as $cell) {
+                        $cellText = trim(preg_replace('/\s+/', ' ', $this->extractPhpWordElements($cell->getElements())) ?? '');
+                        if ($cellText !== '') {
+                            $cells[] = $cellText;
+                        }
+                    }
+                    if ($cells !== []) {
+                        $out .= implode(' | ', $cells)."\n";
+                    }
+                }
+            } elseif (method_exists($element, 'getElements')) {
+                $nested = trim($this->extractPhpWordElements($element->getElements()));
+                if ($nested !== '') {
+                    $out .= $nested."\n";
+                }
+            } elseif (method_exists($element, 'getText')) {
+                $val = $element->getText();
+                if (is_string($val) && $val !== '') {
+                    $out .= $val."\n";
+                }
+            }
+        }
+
+        return $out;
     }
 
     /**

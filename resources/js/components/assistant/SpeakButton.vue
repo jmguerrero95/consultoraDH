@@ -9,7 +9,16 @@ import type { VoicePlayback } from '@/composables/useVoice';
  * Rendered only where `speechSynthesis` exists. A reply with no reading control
  * is not a defect: the text is on screen and selectable either way.
  */
-const props = defineProps<{ playback: VoicePlayback }>();
+const props = withDefaults(
+    defineProps<{
+        playback: VoicePlayback;
+        /** Whether this specific message is the one currently playing (defaults to true for standalone usage). */
+        active?: boolean;
+    }>(),
+    {
+        active: true,
+    },
+);
 
 const emit = defineEmits<{
     /** Read the reply this control sits next to. */
@@ -17,8 +26,9 @@ const emit = defineEmits<{
 }>();
 
 const supported = computed(() => props.playback.supported.value);
-const speaking = computed(() => props.playback.speaking.value);
-const paused = computed(() => props.playback.paused.value);
+const speaking = computed(() => props.active && props.playback.speaking.value);
+const paused = computed(() => props.active && props.playback.paused.value);
+const errorText = computed(() => (props.active ? props.playback.error.value : null));
 
 // A browser without a working `pause()` shows only play/stop, rather than a
 // pause control that would silently do nothing.
@@ -76,8 +86,8 @@ const pausable = computed(() => props.playback.pausable.value);
             </button>
         </template>
 
-        <p v-if="playback.error.value" class="cdh-speak__error" role="alert">
-            {{ playback.error.value }}
+        <p v-if="errorText" class="cdh-speak__error" role="alert">
+            {{ errorText }}
         </p>
     </div>
 </template>
@@ -85,36 +95,47 @@ const pausable = computed(() => props.playback.pausable.value);
 <style scoped>
 .cdh-speak {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.25rem;
 }
 
 .cdh-speak__button {
+    flex: none;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    /* Same 44px target as the microphone, for the same reason. */
-    width: 44px;
-    height: 44px;
-    border: 1px solid var(--cdh-border, #d5d9e0);
+    width: 2.375rem;
+    height: 2.375rem;
+    border: 1px solid var(--cdh-border, #e1e7ef);
     border-radius: 50%;
     background: var(--cdh-surface, #fff);
-    color: var(--cdh-text-muted, #5b6472);
+    color: var(--cdh-text-muted, #5b6b7a);
     cursor: pointer;
+    transition: border-color var(--cdh-transition-fast), color var(--cdh-transition-fast), background-color var(--cdh-transition-fast);
+}
+
+@media (max-width: 991.98px) {
+    .cdh-speak__button {
+        width: 2.75rem;
+        height: 2.75rem;
+    }
 }
 
 .cdh-speak__button:focus-visible {
-    outline: 2px solid var(--cdh-primary, #2563eb);
+    outline: 2px solid var(--cdh-primary-interactive, #0273c7);
     outline-offset: 2px;
 }
 
 .cdh-speak__button:hover {
-    color: var(--cdh-primary, #2563eb);
+    color: var(--cdh-primary-interactive, #0273c7);
+    border-color: var(--cdh-primary-border, #bfe3f7);
+    background: var(--cdh-primary-subtle, #eaf7ff);
 }
 
 .cdh-speak__error {
     margin: 0;
     font-size: 0.8125rem;
-    color: var(--cdh-danger, #b91c1c);
+    color: var(--cdh-danger, #b42318);
 }
 </style>

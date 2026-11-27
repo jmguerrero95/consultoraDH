@@ -71,7 +71,7 @@ const describedBy = computed(() => {
         <select
             v-if="options !== undefined"
             :id="controlId"
-            class="form-control form-control-sm"
+            class="form-select form-select-sm"
             :class="{ 'is-invalid': Boolean(error) }"
             :name="name"
             :required="required"

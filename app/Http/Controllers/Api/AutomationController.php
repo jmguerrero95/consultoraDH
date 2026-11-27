@@ -196,7 +196,7 @@ class AutomationController extends Controller
         return DB::transaction(function () use ($validated, $request) {
             $rule = AutomationRule::create([
                 'name' => $validated['name'],
-                'description' => $validated['description'],
+                'description' => $validated['description'] ?? null,
                 'trigger_type' => $validated['trigger_type'],
                 'trigger_config' => $validated['trigger_config'],
                 'condition_config' => $validated['condition_config'] ?? [],
@@ -263,29 +263,63 @@ class AutomationController extends Controller
         }
 
         return DB::transaction(function () use ($rule, $validated) {
+            $triggerType = $validated['trigger_type'] ?? $rule->trigger_type;
+            $resetNextRun = isset($validated['trigger_type']) || isset($validated['trigger_config']);
+
             $rule->update([
                 'name' => $validated['name'] ?? $rule->name,
-                'description' => $validated['description'] ?? $rule->description,
-                'trigger_type' => $validated['trigger_type'] ?? $rule->trigger_type,
+                'description' => array_key_exists('description', $validated) ? $validated['description'] : $rule->description,
+                'trigger_type' => $triggerType,
                 'trigger_config' => $validated['trigger_config'] ?? $rule->trigger_config,
                 'condition_config' => $validated['condition_config'] ?? $rule->condition_config,
+                'next_run_at' => $resetNextRun ? null : $rule->next_run_at,
                 'revision' => $rule->revision + 1,
             ]);
 
             if (isset($validated['actions'])) {
-                $rule->actions()->delete();
+                $existing = $rule->actions()->withCount('actionRuns')->get()->keyBy('position');
+                $incomingPositions = array_map(
+                    static fn (array $a): int => (int) $a['position'],
+                    $validated['actions'],
+                );
+
+                // Remove unused positions safely: delete only if never referenced by historical runs,
+                // otherwise deactivate in place so `automation_action_runs` FK (`restrictOnDelete`) stays intact.
+                foreach ($existing as $position => $existingAction) {
+                    if (! in_array((int) $position, $incomingPositions, true)) {
+                        if ($existingAction->action_runs_count === 0) {
+                            $existingAction->delete();
+                        } else {
+                            $existingAction->update(['active' => false]);
+                        }
+                    }
+                }
+
                 foreach ($validated['actions'] as $action) {
-                    AutomationAction::create([
-                        'automation_rule_id' => $rule->id,
-                        'position' => $action['position'],
-                        'action_type' => $action['action_type'],
-                        'config' => $action['config'],
-                        'active' => true,
-                    ]);
+                    $pos = (int) $action['position'];
+                    $current = $existing->get($pos);
+
+                    if ($current !== null) {
+                        $current->update([
+                            'action_type' => $action['action_type'],
+                            'config' => $action['config'],
+                            'active' => true,
+                        ]);
+                    } else {
+                        AutomationAction::create([
+                            'automation_rule_id' => $rule->id,
+                            'position' => $pos,
+                            'action_type' => $action['action_type'],
+                            'config' => $action['config'],
+                            'active' => true,
+                        ]);
+                    }
                 }
             }
 
-            return response()->json($rule->fresh()->load('actions'));
+            return response()->json($rule->fresh()->load(['actions' => function ($q): void {
+                $q->where('active', true)->orderBy('position');
+            }]));
         });
     }
 
@@ -457,7 +491,7 @@ class AutomationController extends Controller
                 if (empty($config['recipient_type'])) {
                     $errors[] = 'recipient_type es requerido';
                 }
-                if ($config['recipient_type'] === 'specific_user' && empty($config['specific_user_id'])) {
+                if (($config['recipient_type'] ?? null) === 'specific_user' && empty($config['specific_user_id'])) {
                     $errors[] = 'specific_user_id es requerido para recipient_type=specific_user';
                 }
                 if (empty($config['subject'])) {

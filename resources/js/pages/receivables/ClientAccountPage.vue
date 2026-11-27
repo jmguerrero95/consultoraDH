@@ -35,7 +35,7 @@ const error = ref<string | null>(null);
 
 let requestId = 0;
 
-async function load(): Promise<void> {
+async function load(targetId: number = Number(props.id)): Promise<void> {
     const current = ++requestId;
 
     loading.value = true;
@@ -43,7 +43,7 @@ async function load(): Promise<void> {
 
     try {
         const payload = await businessApi.receivables.clientAccount(
-            Number(props.id),
+            targetId,
             asOf.value === '' ? null : asOf.value,
         );
 
@@ -68,7 +68,7 @@ async function load(): Promise<void> {
 }
 
 onMounted(() => void load());
-onBeforeRouteUpdate(() => void load());
+onBeforeRouteUpdate((to) => void load(Number(to.params.id)));
 watch(asOf, () => void load());
 
 const stateBadge: Record<string, string> = {

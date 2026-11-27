@@ -71,9 +71,21 @@ final class ReportPreviewTool extends AbstractAiTool
             throw new AiToolRejected("El argumento 'filters' debe ser un objeto.");
         }
 
+        $allowedTypes = array_values(array_map(
+            static fn (ReportType $t): string => $t->value,
+            array_filter(ReportType::cases(), static fn (ReportType $t): bool => $t !== ReportType::LibroOperativo),
+        ));
+        $reportType = $this->requireOneOf($arguments, 'report_type', $allowedTypes);
+
+        try {
+            $validatedFilters = ReportFilter::validate(ReportType::parse($reportType), $filters);
+        } catch (\Throwable $e) {
+            throw new AiToolRejected('Los filtros del reporte no son válidos: '.$e->getMessage());
+        }
+
         return [
-            'report_type' => $this->requireString($arguments, 'report_type', 64),
-            'filters' => $filters,
+            'report_type' => $reportType,
+            'filters' => $validatedFilters,
             'limit' => max(1, min(20, (int) $limit)),
         ];
     }

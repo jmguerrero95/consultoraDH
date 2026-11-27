@@ -98,13 +98,41 @@ export const useRealtimeStore = defineStore('realtime', () => {
         // Reverb does not need the Push key. Fetching it here made realtime
         // depend on VAPID: a deployment without Push left the bell and the
         // conversation screens without a socket even though Reverb was fine.
+        //
+        // When the application is reached through a remote or HTTPS reverse
+        // proxy (such as Tailscale) while VITE_REVERB_HOST still defaults to
+        // `localhost`, connect to the same origin over nginx's `/app/` proxy
+        // instead of attempting `wss://localhost:8081` (which fails on remote
+        // devices and on plain-HTTP local Reverb).
+        const configuredHost = import.meta.env.VITE_REVERB_HOST || 'localhost'
+        const hasWindow = typeof window !== 'undefined' && typeof window.location !== 'undefined'
+        const pageHost = hasWindow ? window.location.hostname : ''
+        const isHttpsPage = hasWindow && window.location.protocol === 'https:'
+        const isLoopbackConfigured = configuredHost === 'localhost' || configuredHost === '127.0.0.1'
+        const isRemotePage = pageHost !== '' && pageHost !== 'localhost' && pageHost !== '127.0.0.1'
+        const useSameOriginProxy = isLoopbackConfigured && (isRemotePage || isHttpsPage)
+
+        const configuredPort = parseInt(import.meta.env.VITE_REVERB_PORT || '8081', 10)
+        const sameOriginPort = hasWindow && window.location.port
+          ? parseInt(window.location.port, 10)
+          : isHttpsPage
+            ? 443
+            : 80
+
+        const wsHost = useSameOriginProxy ? pageHost : configuredHost
+        const wsPort = useSameOriginProxy ? sameOriginPort : configuredPort
+        const wssPort = useSameOriginProxy ? sameOriginPort : configuredPort
+        const forceTLS = useSameOriginProxy
+          ? isHttpsPage
+          : isHttpsPage || import.meta.env.VITE_REVERB_SCHEME === 'https'
+
         echo = new Echo({
               broadcaster: 'reverb',
               key: import.meta.env.VITE_REVERB_APP_KEY || '',
-              wsHost: import.meta.env.VITE_REVERB_HOST || 'localhost',
-              wsPort: parseInt(import.meta.env.VITE_REVERB_PORT || '8081'),
-              wssPort: parseInt(import.meta.env.VITE_REVERB_PORT || '8081'),
-              forceTLS: import.meta.env.VITE_REVERB_SCHEME === 'https',
+              wsHost,
+              wsPort,
+              wssPort,
+              forceTLS,
               disableStats: true,
               enabledTransports: ['ws', 'wss'],
               // The framework's own endpoint (registered by `channels:` in
@@ -185,7 +213,14 @@ export const useRealtimeStore = defineStore('realtime', () => {
   }
 
   /** Attach only callbacks that never reached a bound event. */
-  function rebindMissing(channelState: RealtimeChannelState, channelName: string): void {
+  function rebindMissing(
+    channelState: {
+      channel: { listen: (event: string, callback: (...args: never[]) => void) => unknown } | null
+      callbacks: ChannelCallbacks
+      boundEvents: Set<string>
+    },
+    channelName: string,
+  ): void {
     if (!channelState.channel || !echo) return
 
     Object.entries(channelState.callbacks).forEach(([event, callback]) => {

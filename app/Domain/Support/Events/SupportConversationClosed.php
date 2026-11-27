@@ -52,6 +52,11 @@ class SupportConversationClosed implements AuditableEvent, ShouldBroadcast, Subj
         ];
     }
 
+    public function broadcastAs(): string
+    {
+        return 'conversation.closed';
+    }
+
     public function broadcastWith(): array
     {
         return [

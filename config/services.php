@@ -36,7 +36,7 @@ return [
     ],
 
     'webpush' => [
-        'subject' => env('VAPID_SUBJECT', 'mailto:support@consultora-dh.local'),
+        'subject' => env('VAPID_SUBJECT', env('APP_URL', 'https://localhost')),
         'public_key' => env('VAPID_PUBLIC_KEY'),
         'private_key' => env('VAPID_PRIVATE_KEY'),
     ],
@@ -51,5 +51,13 @@ return [
          */
         'webhook_secret' => env('TELEGRAM_WEBHOOK_SECRET'),
         'bot_username' => env('TELEGRAM_BOT_USERNAME'),
+    ],
+
+    'samuel' => [
+        'base_url' => env('SAMUEL_BASE_URL', 'http://64.79.71.234/Samuel/'),
+        'username' => env('SAMUEL_USERNAME'),
+        'password' => env('SAMUEL_PASSWORD'),
+        'aliada_id' => env('SAMUEL_ALIADA_ID'),
+        'timeout_seconds' => (int) env('SAMUEL_TIMEOUT_SECONDS', 15),
     ],
 ];

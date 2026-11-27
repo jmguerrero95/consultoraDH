@@ -9,7 +9,9 @@ use App\Domain\Support\Events\SupportReadStateUpdated;
 use App\Domain\Support\SupportMessageChannel;
 use App\Domain\Support\SupportMessageKind;
 use App\Domain\Support\SupportMessageSenderKind;
+use App\Domain\Users\UserStatus;
 use App\Jobs\SendSupportFallbackEmail;
+use App\Jobs\SendWebPushNotification;
 use App\Models\SupportConversation;
 use App\Models\SupportMessage;
 use App\Models\SupportReadState;
@@ -25,7 +27,7 @@ class AppendStaffReply
 
     public function execute(SupportConversation $conversation, string $bodyText, User $author, array $attachmentIds = []): SupportMessage
     {
-        return DB::transaction(function () use ($conversation, $bodyText, $author, $attachmentIds) {
+        $result = DB::transaction(function () use ($conversation, $bodyText, $author, $attachmentIds) {
             // Re-read conversation under row lock to ensure authoritative state
             $conversation = SupportConversation::query()
                 ->whereKey($conversation->id)
@@ -84,6 +86,37 @@ class AppendStaffReply
 
             return $message->fresh(['attachments']);
         });
+
+        // Notify client portal user(s) who opted into Web Push.
+        $freshConv = $conversation->fresh();
+        if ($freshConv !== null && $freshConv->client_id) {
+            $portalUserIds = User::query()
+                ->where('account_type', 'client')
+                ->where('client_id', $freshConv->client_id)
+                ->where('status', UserStatus::Active->value)
+                ->pluck('id');
+
+            $subject = mb_substr((string) ($freshConv->subject ?: "Conversación #{$freshConv->id}"), 0, 90);
+
+            foreach ($portalUserIds as $portalUserId) {
+                SendWebPushNotification::dispatch(
+                    (int) $portalUserId,
+                    'Respuesta de Consultora DH',
+                    "Tienes una respuesta en «{$subject}».\nToca para abrir la conversación.",
+                    [
+                        'type' => 'portal_support_reply',
+                        'category' => 'support',
+                        'conversation_id' => (int) $freshConv->id,
+                        'tag' => 'support-conv-'.(int) $freshConv->id,
+                        'url' => "/portal/soporte/{$freshConv->id}",
+                        'private_title' => 'Respuesta de soporte · Consultora DH',
+                        'private_body' => 'El equipo de Consultora DH respondió tu consulta.',
+                    ],
+                );
+            }
+        }
+
+        return $result;
     }
 
     private function scheduleClientFallback(SupportConversation $conversation, SupportMessage $message): void

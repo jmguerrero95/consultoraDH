@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
-import { useRouter } from 'vue-router';
+import { computed, onMounted, ref, watch } from 'vue';
 
 import AppAlert from '@/components/ui/AppAlert.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -27,8 +26,9 @@ import type { CalendarEvent, Novelty, OperationalTask, VocabularyOption } from '
  */
 
 const auth = useAuthStore();
-const router = useRouter();
-const pestana = ref<'novedades' | 'tareas' | 'calendario'>('novedades');
+const pestana = ref<'novedades' | 'tareas' | 'calendario'>(
+    auth.can('novelties.view') ? 'novedades' : 'tareas',
+);
 
 const novelties = ref<Novelty[]>([]);
 const tasks = ref<OperationalTask[]>([]);
@@ -88,20 +88,37 @@ const finRango = computed(() => {
     return ultimo.toISOString().slice(0, 10);
 });
 
+const calendarioCargado = ref(false);
+
+async function cargarCalendario(): Promise<void> {
+    try {
+        const eventosRango = await a05.calendar.events(inicioRango.value, finRango.value);
+        eventos.value = eventosRango.events ?? [];
+        calendarioCargado.value = true;
+    } catch {
+        eventos.value = [];
+    }
+}
+
 async function cargarTodo(): Promise<void> {
     cargando.value = true;
     errorMessage.value = null;
 
     try {
         const [listaNovedades, listaTareas, eventosRango] = await Promise.all([
-            a05.novelties.list({ per_page: 25 }).catch(() => ({ data: [] })),
-            a05.tasks.list({ per_page: 25 }).catch(() => ({ data: [] })),
-            a05.calendar.events(inicioRango.value, finRango.value).catch(() => ({ events: [] })),
+            auth.can('novelties.view') ? a05.novelties.list({ per_page: 25 }).catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+            auth.can('tasks.view') ? a05.tasks.list({ per_page: 25 }).catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+            pestana.value === 'calendario' || calendarioCargado.value
+                ? a05.calendar.events(inicioRango.value, finRango.value).catch(() => ({ events: [] }))
+                : Promise.resolve(null),
         ]);
 
         novelties.value = listaNovedades.data ?? [];
         tasks.value = listaTareas.data ?? [];
-        eventos.value = eventosRango.events ?? [];
+        if (eventosRango !== null) {
+            eventos.value = eventosRango.events ?? [];
+            calendarioCargado.value = true;
+        }
     } catch (e) {
         errorMessage.value = e instanceof ApiError ? e.message : 'No se pudo cargar la operación.';
     } finally {
@@ -109,31 +126,44 @@ async function cargarTodo(): Promise<void> {
     }
 }
 
+watch(pestana, (tab) => {
+    if (tab === 'calendario' && !calendarioCargado.value) {
+        void cargarCalendario();
+    }
+});
+
 onMounted(async () => {
+    cargando.value = true;
+    errorMessage.value = null;
+
     try {
-        const [vocabNovedades, vocabTareas] = await Promise.all([
-            a05.novelties.vocabulary(),
-            a05.tasks.vocabulary(),
+        const [vocabNovedades, vocabTareas, listaNovedades, listaTareas] = await Promise.all([
+            auth.can('novelties.view') ? a05.novelties.vocabulary().catch(() => null) : Promise.resolve(null),
+            auth.can('tasks.view') ? a05.tasks.vocabulary().catch(() => null) : Promise.resolve(null),
+            auth.can('novelties.view') ? a05.novelties.list({ per_page: 25 }).catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+            auth.can('tasks.view') ? a05.tasks.list({ per_page: 25 }).catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
         ]);
 
-        categorias.value = vocabNovedades.categories;
-        prioridades.value = vocabTareas.priorities;
-
-        // The assignee list replaces a number field that asked for `Responsable (id)`.
-        responsables.value = vocabTareas.assignees ?? [];
-
-        // §E.2: propose the signed-in operator as the initial responsible party. Only a
-        // default — the assignment rules are unchanged and anybody may be chosen.
-        if (nuevaTarea.value.assigned_to === '' && vocabTareas.current_user_id) {
-            // The select holds strings: an option's value is a string in the
-            // DOM whatever the number behind it was.
-            nuevaTarea.value.assigned_to = String(vocabTareas.current_user_id);
+        if (vocabNovedades) {
+            categorias.value = vocabNovedades.categories;
         }
-    } catch {
-        errorMessage.value = 'No se pudo cargar el vocabulario.';
-    }
 
-    await cargarTodo();
+        if (vocabTareas) {
+            prioridades.value = vocabTareas.priorities;
+            responsables.value = vocabTareas.assignees ?? [];
+
+            if (nuevaTarea.value.assigned_to === '' && vocabTareas.current_user_id) {
+                nuevaTarea.value.assigned_to = String(vocabTareas.current_user_id);
+            }
+        }
+
+        novelties.value = listaNovedades.data ?? [];
+        tasks.value = listaTareas.data ?? [];
+    } catch (e) {
+        errorMessage.value = e instanceof ApiError ? e.message : 'No se pudo cargar la operación.';
+    } finally {
+        cargando.value = false;
+    }
 });
 
 async function crearNovedad(): Promise<void> {
@@ -197,13 +227,6 @@ async function crearTarea(): Promise<void> {
     } catch (e) {
         errorMessage.value = e instanceof ApiError ? e.message : 'No se pudo crear la tarea.';
     }
-}
-
-async function verTarea(task: OperationalTask): Promise<void> {
-    // Vue Router navigation — never a full page reload. The detail screen
-    // fetches `GET /api/tasks/{task}` itself; the list is not re-queried to
-    // pre-load it. `tasks.view` is enforced server-side on that endpoint.
-    await router.push({ name: 'operacion.tareas.detalle', params: { id: task.id } });
 }
 
 async function completarTarea(task: OperationalTask): Promise<void> {
@@ -312,7 +335,7 @@ function moverMes(delta: number): void {
                             </div>
                             <AppButton
                                 variant="primary"
-                                :disabled="nuevaNovedad.client_id === '' || nuevaNovedad.category === '' || nuevaNovedad.title === ''"
+                                :disabled="!nuevaNovedad.client_id || nuevaNovedad.category === '' || nuevaNovedad.title === ''"
                                 @click="crearNovedad"
                             >
                                 Registrar

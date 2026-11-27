@@ -200,7 +200,13 @@ final class AiAvailability
         // wall does not allow.
         $blockedByAccount = [];
 
+        $requiresTools = in_array('tools', $operation['capabilities'], true);
+
         foreach ($candidates as $candidate) {
+            if ($requiresTools && $this->health->toolsUnsupported($candidate)) {
+                continue;
+            }
+
             if ($this->resolver->blocked($candidate)) {
                 $seconds = max(0, $this->resolver->blockedFor($candidate));
                 $account = $candidate->endpointHash();

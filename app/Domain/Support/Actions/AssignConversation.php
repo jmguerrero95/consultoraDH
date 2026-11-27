@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Support\Actions;
 
 use App\Domain\Support\Events\SupportConversationAssigned;
+use App\Jobs\SendWebPushNotification;
 use App\Models\SupportConversation;
 use App\Models\SupportQueueMember;
 use App\Models\User;
@@ -48,7 +49,28 @@ class AssignConversation
 
             // Dispatch broadcast after commit
             DB::afterCommit(function () use ($conversation, $assignee, $actor) {
-                event(new SupportConversationAssigned($conversation->fresh(['assignee']), $assignee, $actor));
+                $fresh = $conversation->fresh(['assignee', 'queue']);
+                event(new SupportConversationAssigned($fresh, $assignee, $actor));
+
+                if ($assignee !== null && (int) $assignee->id !== (int) $actor->id) {
+                    $queueName = $fresh->queue?->name ?? 'Soporte';
+                    $subject = mb_substr((string) ($fresh->subject ?: "Conversación #{$fresh->id}"), 0, 90);
+
+                    SendWebPushNotification::dispatch(
+                        (int) $assignee->id,
+                        "Conversación asignada · {$queueName}",
+                        "Conversación #{$fresh->id} · {$subject}",
+                        [
+                            'type' => 'support_assigned',
+                            'category' => 'support',
+                            'conversation_id' => (int) $fresh->id,
+                            'tag' => 'support-conv-'.(int) $fresh->id,
+                            'url' => "/soporte/{$fresh->id}",
+                            'private_title' => 'Conversación asignada · Soporte',
+                            'private_body' => "Se te ha asignado la conversación #{$fresh->id}.",
+                        ],
+                    );
+                }
             });
 
             return $conversation->fresh(['assignee']);

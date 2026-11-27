@@ -12,23 +12,29 @@ function plainText(wrapper: { text(): string }): string {
 }
 
 describe('AppWordmark', () => {
-    it('renders the Consultora DH brand', () => {
-        expect(plainText(mount(AppWordmark))).toContain('Consultora DH');
+    it('renders the official Consultora DH full lockup by default', () => {
+        const img = mount(AppWordmark).get('img.cdh-wordmark__full');
+
+        expect(img.attributes('alt')).toContain('Consultora DH');
+        expect(img.attributes('src')).toContain('/branding/logo-completo-azul');
     });
 
-    it('shows the descriptor line by default and hides it on request', () => {
-        expect(mount(AppWordmark).text()).toContain('Gestión administrativa');
+    it('shows the brand name and descriptor in compact mode and hides descriptor on request', () => {
+        const compact = mount(AppWordmark, { props: { compact: true } });
 
-        expect(mount(AppWordmark, { props: { hideDescriptor: true } }).text()).not.toContain(
-            'Gestión administrativa',
-        );
+        expect(plainText(compact)).toContain('Consultora DH');
+        expect(compact.text()).toContain('Profesionales en seguros');
+
+        expect(
+            mount(AppWordmark, { props: { compact: true, hideDescriptor: true } }).text(),
+        ).not.toContain('Profesionales en seguros');
     });
 
-    it('exposes the initials of the brand as decorative', () => {
-        const mark = mount(AppWordmark).get('.cdh-wordmark__mark');
+    it('exposes the compact symbol mark as decorative', () => {
+        const mark = mount(AppWordmark, { props: { compact: true } }).get('.cdh-wordmark__mark');
 
         expect(mark.attributes('aria-hidden')).toBe('true');
-        expect(mark.text()).toBe('CD');
+        expect(mark.attributes('alt')).toBe('');
     });
 });
 

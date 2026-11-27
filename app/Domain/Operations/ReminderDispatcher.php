@@ -42,6 +42,14 @@ final class ReminderDispatcher
     public const SECOND_AFTER_MINUTES = 10;
 
     /**
+     * Maximum number of technical retries when a device never acknowledges
+     * receipt (e.g. a user with Push enabled in preferences but no active
+     * browser subscription or permanently offline device). Twelve retries at
+     * five-minute intervals gives one full hour before settling.
+     */
+    public const MAX_RETRY_ATTEMPTS = 12;
+
+    /**
      * How long a reservation is considered owned by a live worker.
      *
      * After this, a reservation without an in-app notification is treated as
@@ -76,9 +84,9 @@ final class ReminderDispatcher
             ->whereNull('cancelled_at')
             ->whereRaw(
                 '(reminder_sent_at IS NULL'
-                .' OR (reminder_received_at IS NULL AND reminder_sent_at <= ?)'
+                .' OR (reminder_received_at IS NULL AND reminder_attempts < ? AND reminder_sent_at <= ?)'
                 .' OR (reminder_received_at IS NOT NULL AND reminder_second_sent_at IS NULL AND reminder_received_at <= ?))',
-                [$retryBefore, $secondBefore],
+                [self::MAX_RETRY_ATTEMPTS, $retryBefore, $secondBefore],
             )
             ->orderBy('id')
             // A cursor, not `get()`: the candidate set is unbounded and a large
@@ -245,7 +253,8 @@ final class ReminderDispatcher
             if ($task->reminder_sent_at === null) {
                 $stage = 'initial';
             } elseif ($task->reminder_received_at === null) {
-                if ($task->reminder_sent_at->gt($retryBefore)) {
+                if ($task->reminder_attempts >= self::MAX_RETRY_ATTEMPTS
+                    || $task->reminder_sent_at->gt($retryBefore)) {
                     return null;
                 }
 
@@ -429,12 +438,31 @@ final class ReminderDispatcher
         }
 
         try {
+            $safeTitle = htmlspecialchars($task->title, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8');
+            $priority = $task->priority->label();
+            $dueHint = $task->due_on !== null
+                ? 'Vence: '.$task->due_on->format('d/m/Y')
+                : 'Sin fecha límite';
+
+            $buttons = [
+                ['text' => '✅ Completar', 'callback_data' => 'task_done:'.(int) $task->id],
+                ['text' => '⏰ +15 min', 'callback_data' => 'task_snooze:'.(int) $task->id.':15'],
+                ['text' => '⏰ +1 h', 'callback_data' => 'task_snooze:'.(int) $task->id.':60'],
+            ];
+
+            $keyboard = [$buttons];
+            $appUrl = rtrim((string) config('app.url'), '/');
+            if (str_starts_with($appUrl, 'https://')) {
+                $keyboard[] = [['text' => '🔗 Abrir tarea', 'url' => $appUrl.'/operacion/tareas/'.(int) $task->id]];
+            }
+
             $this->telegram->notifyPersonalIfEnabled(
                 $assignee,
                 'telegram_task_reminders',
                 'task_reminder',
-                "🔔 Recordatorio de tarea\n\n{$task->title}",
+                "🔔 <b>Recordatorio de tarea</b> · {$priority}\n\n{$safeTitle}\n<i>{$dueHint}</i>",
                 'task:'.$task->id.':initial',
+                ['inline_keyboard' => $keyboard],
             );
         } catch (\Throwable $e) {
             // Telegram is an additional channel. The internal notification and
@@ -464,20 +492,49 @@ final class ReminderDispatcher
             return;
         }
 
-        // Its payload carries the signed acknowledgement and dismissal URLs; the
-        // service worker calls them, so reception and dismissal are stated by the
-        // device rather than inferred here.
+        $priorityLabel = match ($task->priority->value ?? (string) $task->priority) {
+            'urgent' => 'Urgente',
+            'high' => 'Alta',
+            'normal', 'medium' => 'Normal',
+            'low' => 'Baja',
+            default => null,
+        };
+
+        $dueHint = null;
+        if ($task->due_on !== null) {
+            $today = now()->startOfDay();
+            $dueDay = $task->due_on->copy()->startOfDay();
+            $dueHint = match (true) {
+                $dueDay->lt($today) => 'Vencida desde '.$task->due_on->format('d/m/Y'),
+                $dueDay->equalTo($today) => 'Vence hoy',
+                default => 'Vence el '.$task->due_on->format('d/m/Y'),
+            };
+        }
+
+        $baseTitle = match ($stage) {
+            'second' => 'Sigue pendiente: recordatorio de tarea',
+            'retry' => 'Recordatorio de tarea (reintento)',
+            default => 'Recordatorio de tarea',
+        };
+        $title = $priorityLabel !== null && in_array($priorityLabel, ['Urgente', 'Alta'], true)
+            ? "{$baseTitle} · {$priorityLabel}"
+            : $baseTitle;
+
+        $body = $dueHint !== null ? "{$task->title}\n{$dueHint}" : $task->title;
+
+        // Its payload carries the signed acknowledgement, dismissal, snooze and
+        // completion URLs so the device can act directly from the notification.
         $this->push->sendNotification(
             $assignee,
-            match ($stage) {
-                'second' => 'Sigue pendiente: recordatorio de tarea',
-                'retry' => 'Recordatorio de tarea (reintento)',
-                default => 'Recordatorio de tarea',
-            },
-            $task->title,
+            $title,
+            $body,
             [
                 'type' => 'task_reminder',
+                'category' => 'tasks',
                 'task_id' => $task->id,
+                'tag' => 'task-'.(int) $task->id,
+                'private_title' => 'Recordatorio de tarea · Consultora DH',
+                'private_body' => 'Tienes una tarea operativa pendiente. Toca para verla.',
                 // Canonical deep link. Old payloads used
                 // `/operacion/tareas?task=ID`; the Vue router redirects
                 // those to this path, so both still resolve.

@@ -6,6 +6,7 @@ import AppAlert from '@/components/ui/AppAlert.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppEmptyState from '@/components/ui/AppEmptyState.vue';
 import AppLoading from '@/components/ui/AppLoading.vue';
+import FilterBar from '@/components/ui/FilterBar.vue';
 import { useDebouncedRef } from '@/composables/useDebouncedRef';
 import { useContextualSuggestion } from '@/composables/useContextualSuggestion';
 import SuggestionHint from '@/components/assistant/SuggestionHint.vue';
@@ -197,6 +198,14 @@ function owedPeriodsLabel(row: ReceivableRow): string {
 // `total_overdue_cop` was never a field of the summary — it is `overdue_balance_cop` — so the
 // key was permanently `undefined` and the contextual suggestion for this screen could not
 // fire. The value is the same figure the header already shows.
+const secondaryFilterCount = computed(
+    () =>
+        (agingBucket.value !== '' ? 1 : 0) +
+        (trafficLight.value !== '' ? 1 : 0) +
+        (overdueOnly.value ? 1 : 0) +
+        (asOf.value !== '' ? 1 : 0),
+);
+
 const hint = useContextualSuggestion('receivables', () => summary.value?.overdue_balance_cop ?? null);
 </script>
 
@@ -236,11 +245,11 @@ const hint = useContextualSuggestion('receivables', () => summary.value?.overdue
                     <i class="bi bi-cash-stack" aria-hidden="true" />
                     <span>Saldo total</span>
                 </p>
-                <p class="cdh-stat__value">{{ pesos(summary.outstanding_balance_cop) }}</p>
+                <p class="cdh-stat__value">${{ pesos(summary.outstanding_balance_cop) }}</p>
                 <p class="cdh-stat__hint">{{ summary.clients_with_debt }} clientes</p>
             </article>
 
-            <article class="cdh-stat">
+            <article class="cdh-stat" :class="{ 'cdh-stat--danger': summary.overdue_balance_cop > 0 }">
                 <p class="cdh-stat__label">
                     <i class="bi bi-exclamation-triangle" aria-hidden="true" />
                     <span>Vencido</span>
@@ -249,26 +258,31 @@ const hint = useContextualSuggestion('receivables', () => summary.value?.overdue
                     class="cdh-stat__value"
                     :class="{ 'cdh-danger': summary.overdue_balance_cop > 0 }"
                 >
-                    {{ pesos(summary.overdue_balance_cop) }}
+                    ${{ pesos(summary.overdue_balance_cop) }}
                 </p>
                 <p class="cdh-stat__hint">{{ summary.overdue_obligations_count }} obligaciones</p>
             </article>
 
-            <article class="cdh-stat">
+            <article class="cdh-stat" :class="{ 'cdh-stat--warning': summary.unallocated_credit_cop > 0 }">
                 <p class="cdh-stat__label">
                     <i class="bi bi-arrow-left-right" aria-hidden="true" />
                     <span>Anticipos por aplicar</span>
                 </p>
-                <p class="cdh-stat__value">{{ pesos(summary.unallocated_credit_cop) }}</p>
+                <p class="cdh-stat__value">${{ pesos(summary.unallocated_credit_cop) }}</p>
                 <p class="cdh-stat__hint">
                     {{ summary.payments_requiring_reconciliation }} pagos por conciliar
                 </p>
             </article>
         </div>
 
-        <div class="cdh-filters" role="search">
-            <div class="cdh-filters__field cdh-filters__field--grow">
-                <label class="cdh-form-label" for="cartera-search">Buscar</label>
+        <FilterBar
+            label="Filtrar cartera"
+            :active-count="secondaryFilterCount"
+            :has-filters="isFiltered"
+            @clear="clearFilters"
+        >
+            <template #search>
+                <label class="cdh-form-label" for="cartera-search">Buscar cliente</label>
                 <input
                     id="cartera-search"
                     v-model="search"
@@ -277,16 +291,11 @@ const hint = useContextualSuggestion('receivables', () => summary.value?.overdue
                     placeholder="Nombre o documento"
                     autocomplete="off"
                 />
-            </div>
+            </template>
 
             <div class="cdh-filters__field">
-                <!--
-                    MEJ-005: this is not only lateness. The list of ages contains
-                    "No vencida", so calling the control "Días de mora" promised a
-                    filter it does not apply.
-                -->
                 <label class="cdh-form-label" for="cartera-aging">Antigüedad del saldo</label>
-                <select id="cartera-aging" v-model="agingBucket" class="form-control form-control-sm">
+                <select id="cartera-aging" v-model="agingBucket" class="form-select form-select-sm">
                     <option value="">Todas</option>
                     <option v-for="option in vocabulary?.aging_buckets ?? []" :key="option.value" :value="option.value">
                         {{ option.label }}
@@ -296,7 +305,7 @@ const hint = useContextualSuggestion('receivables', () => summary.value?.overdue
 
             <div class="cdh-filters__field">
                 <label class="cdh-form-label" for="cartera-light">Semáforo</label>
-                <select id="cartera-light" v-model="trafficLight" class="form-control form-control-sm">
+                <select id="cartera-light" v-model="trafficLight" class="form-select form-select-sm">
                     <option value="">Todos</option>
                     <option v-for="option in vocabulary?.traffic_lights ?? []" :key="option.value" :value="option.value">
                         {{ option.label }}
@@ -305,13 +314,6 @@ const hint = useContextualSuggestion('receivables', () => summary.value?.overdue
             </div>
 
             <div class="cdh-filters__field">
-                <!--
-                    §9 of R3. "Al día de" is the phrase R1 §26 named and forbade: a date that
-                    sounds like a statement cutoff, for a figure that is not one. Today's
-                    payments and adjustments still move these balances, so the only thing this
-                    date chooses is which debts count as late. Same wording as the client
-                    account, so the two screens name the same control the same way.
-                -->
                 <label class="cdh-form-label" for="cartera-as-of">Mora evaluada al</label>
                 <input
                     id="cartera-as-of"
@@ -325,7 +327,7 @@ const hint = useContextualSuggestion('receivables', () => summary.value?.overdue
                 <label class="cdh-form-label" for="cartera-per-page">Por página</label>
                 <select
                     id="cartera-per-page"
-                    class="form-control form-control-sm"
+                    class="form-select form-select-sm"
                     :value="perPage"
                     @change="perPage = Number(($event.target as HTMLSelectElement).value)"
                 >
@@ -335,9 +337,8 @@ const hint = useContextualSuggestion('receivables', () => summary.value?.overdue
                 </select>
             </div>
 
-            <div class="cdh-filters__field">
-                <label class="cdh-form-label" for="cartera-overdue">&nbsp;</label>
-                <div class="form-check">
+            <div class="cdh-filters__field d-flex justify-content-end pb-1">
+                <div class="form-check mb-0">
                     <input
                         id="cartera-overdue"
                         v-model="overdueOnly"
@@ -347,11 +348,7 @@ const hint = useContextualSuggestion('receivables', () => summary.value?.overdue
                     <label class="form-check-label" for="cartera-overdue">Sólo vencidos</label>
                 </div>
             </div>
-
-            <button v-if="isFiltered" type="button" class="cdh-link" @click="clearFilters">
-                Limpiar filtros
-            </button>
-        </div>
+        </FilterBar>
 
         <!--
             MEJ-005: "saldo pendiente" and "en mora" are not the same thing, and the

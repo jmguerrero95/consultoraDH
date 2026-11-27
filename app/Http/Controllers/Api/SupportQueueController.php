@@ -58,12 +58,12 @@ class SupportQueueController extends Controller
             }
         }
 
-        // Handle default queue uniqueness
-        if ($validated['is_default'] ?? false) {
-            SupportQueue::where('is_default', true)->where('active', true)->update(['is_default' => false]);
-        }
-
         return DB::transaction(function () use ($validated, $request) {
+            // Handle default queue uniqueness atomically inside the transaction
+            if ($validated['is_default'] ?? false) {
+                SupportQueue::where('is_default', true)->where('active', true)->update(['is_default' => false]);
+            }
+
             $queue = SupportQueue::create([
                 ...$validated,
                 'created_by' => $request->user()->id,
@@ -105,14 +105,16 @@ class SupportQueueController extends Controller
             }
         }
 
-        // Handle default queue uniqueness
-        if (($validated['is_default'] ?? false) && ! $queue->is_default) {
-            SupportQueue::where('is_default', true)->where('active', true)->where('id', '!=', $queue->id)->update(['is_default' => false]);
-        }
+        return DB::transaction(function () use ($validated, $queue) {
+            // Handle default queue uniqueness atomically inside the transaction
+            if (($validated['is_default'] ?? false) && ! $queue->is_default) {
+                SupportQueue::where('is_default', true)->where('active', true)->where('id', '!=', $queue->id)->update(['is_default' => false]);
+            }
 
-        $queue->update($validated);
+            $queue->update($validated);
 
-        return response()->json($queue->load(['members.user', 'fallbackUser', 'escalationUser', 'creator']));
+            return response()->json($queue->fresh(['members.user', 'fallbackUser', 'escalationUser', 'creator']));
+        });
     }
 
     public function addMember(Request $request, SupportQueue $queue): JsonResponse

@@ -60,6 +60,11 @@ export const useAuthStore = defineStore('auth', () => {
         // Drafts are scoped to the person, so ending the session removes them:
         // nothing typed by the previous account survives the logout.
         clearDrafts();
+        try {
+            window.localStorage.removeItem('cdh.assistant.conversation');
+        } catch {
+            // Storage may be unavailable in restricted contexts.
+        }
         // The realtime socket was authorised as the session that is ending.
         // Leaving it open would let the next account inherit a live channel
         // bound to the previous one, so it is closed with the rest of the state.
@@ -128,14 +133,15 @@ export const useAuthStore = defineStore('auth', () => {
      * A failure that does not answer "is this session valid?".
      *
      * `isNetworkError` covers a request that never reached the server. A 5xx is
-     * the server saying it could not answer, which is equally not a 401.
+     * the server saying it could not answer, and a 429 is a temporary rate
+     * limit — none of them means the session expired.
      */
     function isTransient(error: unknown): boolean {
         if (!(error instanceof ApiError)) {
             return false;
         }
 
-        return error.isNetworkError || error.status >= 500;
+        return error.isNetworkError || error.status >= 500 || error.isRateLimited;
     }
 
     async function login(email: string, password: string, remember: boolean): Promise<AuthUser> {

@@ -2,20 +2,42 @@
 import { onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 
+import AdminBottomNav from '@/components/layout/AdminBottomNav.vue';
 import AdminSidebar from '@/components/layout/AdminSidebar.vue';
 import AdminTopbar from '@/components/layout/AdminTopbar.vue';
 import FloatingAssistantLauncher from '@/components/assistant/FloatingAssistantLauncher.vue';
-import AppToasts from '@/components/ui/AppToasts.vue';
 
 /**
  * Application shell for every authenticated screen.
  *
- * On desktop the sidebar is permanent; below 992px it becomes an off-canvas
- * panel that closes on navigation, on Escape and when the backdrop is clicked.
+ * On desktop the sidebar is permanent (and optionally collapsible to icons);
+ * below 992px it becomes an off-canvas drawer that closes on navigation, on
+ * Escape and when the backdrop or close button is pressed. Below 768px a fixed
+ * bottom bar provides 1-tap thumb access to key workflows.
  */
+const STORAGE_COLLAPSED = 'cdh.sidebar.collapsed';
 const route = useRoute();
 
 const sidebarOpen = ref(false);
+const sidebarCollapsed = ref(readCollapsed());
+
+function readCollapsed(): boolean {
+    try {
+        return window.localStorage.getItem(STORAGE_COLLAPSED) === '1';
+    } catch {
+        return false;
+    }
+}
+
+function toggleCollapse(): void {
+    sidebarCollapsed.value = !sidebarCollapsed.value;
+
+    try {
+        window.localStorage.setItem(STORAGE_COLLAPSED, sidebarCollapsed.value ? '1' : '0');
+    } catch {
+        // Storage unavailable; toggle still works for this session.
+    }
+}
 
 function closeSidebar(): void {
     sidebarOpen.value = false;
@@ -45,16 +67,23 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="cdh-shell">
+    <div class="cdh-shell" :class="{ 'cdh-shell--collapsed': sidebarCollapsed }">
         <a class="cdh-skip-link" href="#cdh-main-content">Saltar al contenido principal</a>
 
         <aside
             id="cdh-sidebar"
             class="cdh-sidebar"
-            :class="{ 'cdh-sidebar--open': sidebarOpen }"
+            :class="{
+                'cdh-sidebar--open': sidebarOpen,
+                'cdh-sidebar--collapsed': sidebarCollapsed,
+            }"
             :aria-hidden="undefined"
         >
-            <AdminSidebar />
+            <AdminSidebar
+                :collapsed="sidebarCollapsed"
+                @close="closeSidebar"
+                @toggle-collapse="toggleCollapse"
+            />
         </aside>
 
         <button
@@ -73,11 +102,10 @@ onBeforeUnmount(() => {
             </main>
         </div>
 
-        <!-- The assistant, available from every admin screen. It renders nothing
-             unless the signed-in user may use it. -->
-        <FloatingAssistantLauncher />
+        <AdminBottomNav @toggle-sidebar="sidebarOpen = !sidebarOpen" />
 
-        <AppToasts />
+        <!-- Desktop/tablet floating assistant; hidden on /asistente and on phones (where bottom nav opens AI directly). -->
+        <FloatingAssistantLauncher />
     </div>
 </template>
 

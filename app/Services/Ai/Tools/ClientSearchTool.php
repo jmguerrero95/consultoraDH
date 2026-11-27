@@ -79,6 +79,7 @@ final class ClientSearchTool extends AbstractAiTool
         $query = Client::query()->where(function ($q) use ($pattern, $compactPattern): void {
             $q->where('first_names', 'ilike', $pattern)
                 ->orWhere('last_names', 'ilike', $pattern)
+                ->orWhereRaw("TRIM(COALESCE(first_names, '') || ' ' || COALESCE(last_names, '')) ILIKE ?", [$pattern])
                 ->orWhere('document_number', 'ilike', $pattern);
 
             if ($compactPattern !== null) {

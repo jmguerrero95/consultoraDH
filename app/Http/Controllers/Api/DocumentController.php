@@ -12,11 +12,14 @@ use App\Domain\Documents\Actions\RequestDocument;
 use App\Domain\Documents\Actions\ReviewDocumentRequest;
 use App\Domain\Documents\DocumentFileStore;
 use App\Domain\Documents\DocumentRequestStatus;
+use App\Domain\Users\UserStatus;
 use App\Http\Controllers\Concerns\StreamsPrivateFiles;
 use App\Http\Controllers\Controller;
+use App\Jobs\SendWebPushNotification;
 use App\Models\ClientDocument;
 use App\Models\ClientDocumentRequest;
 use App\Models\DocumentType;
+use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -114,7 +117,7 @@ final class DocumentController extends Controller
             $query->where('status', $request->string('status')->toString());
         }
 
-        $requests = $query->paginate(min($request->integer('per_page', 20), 100));
+        $requests = $query->paginate(max(1, min($request->integer('per_page', 20), 100)));
 
         return response()->json([
             'data' => $requests->map(fn (ClientDocumentRequest $r): array => $this->presentRequest($r))->all(),
@@ -147,6 +150,30 @@ final class DocumentController extends Controller
             'title' => $docRequest->title,
             'client_id' => $docRequest->client_id,
         ], null, $docRequest);
+
+        $portalUserIds = User::query()
+            ->where('account_type', 'client')
+            ->where('client_id', $docRequest->client_id)
+            ->where('status', UserStatus::Active->value)
+            ->pluck('id');
+
+        $dueHint = $docRequest->due_on ? 'Fecha límite: '.$docRequest->due_on->format('d/m/Y') : 'Puedes cargarlo desde tu portal.';
+
+        foreach ($portalUserIds as $portalUserId) {
+            SendWebPushNotification::dispatch(
+                (int) $portalUserId,
+                'Nueva solicitud de documento',
+                "{$docRequest->title}\n{$dueHint}",
+                [
+                    'type' => 'document_requested',
+                    'category' => 'documents',
+                    'tag' => 'doc-request-'.(int) $docRequest->id,
+                    'url' => '/portal/solicitudes',
+                    'private_title' => 'Solicitud de documento · Consultora DH',
+                    'private_body' => 'Tienes una nueva solicitud de documento pendiente en tu portal.',
+                ],
+            );
+        }
 
         return response()->json($this->presentRequest($docRequest), 201);
     }
@@ -203,7 +230,7 @@ final class DocumentController extends Controller
             $query->where('review_status', $request->string('review_status')->toString());
         }
 
-        $documents = $query->paginate(min($request->integer('per_page', 20), 100));
+        $documents = $query->paginate(max(1, min($request->integer('per_page', 20), 100)));
 
         return response()->json([
             'data' => $documents->map(fn (ClientDocument $d): array => $this->presentDocument($d))->all(),

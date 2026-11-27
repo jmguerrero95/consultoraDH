@@ -198,7 +198,7 @@ test.describe('A06 — automatizaciones, Telegram y soporte bidireccional', () =
 
         const row = page.locator('tr', { hasText: label });
         await expect(row.getByText(label)).toBeVisible();
-        await expect(row.getByText(`-100${stamp}`)).toBeVisible();
+        await expect(row.getByText(`••••${stamp.slice(-4)}`)).toBeVisible();
 
         // The event it subscribed to is shown, so the preference was stored and
         // read back rather than merely submitted.

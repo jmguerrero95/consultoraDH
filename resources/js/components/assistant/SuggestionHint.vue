@@ -87,43 +87,100 @@ function formatPesos(amount: number): string {
 
 <template>
     <aside
-        class="rounded-lg border border-indigo-200 bg-indigo-50 p-4 text-sm text-indigo-950"
+        class="cdh-suggestion"
         role="status"
         aria-live="polite"
         data-testid="suggestion-hint"
     >
-        <p class="font-medium" data-testid="suggestion-explanation">
-            {{ suggestion.explanation }}
-        </p>
+        <div class="cdh-suggestion__icon" aria-hidden="true">
+            <i class="bi bi-stars" />
+        </div>
 
-        <p v-if="suggestion.suggested_action" class="mt-1 text-indigo-800" data-testid="suggestion-action">
-            {{ suggestion.suggested_action }}
-        </p>
+        <div class="cdh-suggestion__body">
+            <p class="cdh-suggestion__title" data-testid="suggestion-explanation">
+                {{ suggestion.explanation }}
+            </p>
 
-        <ul v-if="evidenceLines.length" class="mt-2 space-y-0.5 text-xs text-indigo-700" data-testid="suggestion-evidence">
-            <li v-for="line in evidenceLines" :key="line">{{ line }}</li>
-        </ul>
+            <p v-if="suggestion.suggested_action" class="cdh-suggestion__action" data-testid="suggestion-action">
+                {{ suggestion.suggested_action }}
+            </p>
 
-        <div class="mt-3 flex gap-2">
-            <button
-                type="button"
-                class="rounded bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
-                :disabled="busy"
-                data-testid="suggestion-accept"
-                @click="emit('accept', suggestion.id)"
-            >
-                Ver con el asistente
-            </button>
+            <ul v-if="evidenceLines.length" class="cdh-suggestion__evidence" data-testid="suggestion-evidence">
+                <li v-for="line in evidenceLines" :key="line">{{ line }}</li>
+            </ul>
 
-            <button
-                type="button"
-                class="rounded border border-indigo-300 px-3 py-1.5 text-indigo-800 hover:bg-indigo-100 disabled:opacity-60"
-                :disabled="busy"
-                data-testid="suggestion-dismiss"
-                @click="emit('dismiss', suggestion.id)"
-            >
-                Ahora no
-            </button>
+            <div class="d-flex flex-wrap gap-2 mt-2">
+                <button
+                    type="button"
+                    class="cdh-btn cdh-btn--primary cdh-btn--sm btn btn-primary btn-sm"
+                    :disabled="busy"
+                    data-testid="suggestion-accept"
+                    @click="emit('accept', suggestion.id)"
+                >
+                    <i class="bi bi-chat-dots" aria-hidden="true" />
+                    <span>Ver con el asistente</span>
+                </button>
+
+                <button
+                    type="button"
+                    class="cdh-btn cdh-btn--secondary cdh-btn--sm btn btn-sm"
+                    :disabled="busy"
+                    data-testid="suggestion-dismiss"
+                    @click="emit('dismiss', suggestion.id)"
+                >
+                    Ahora no
+                </button>
+            </div>
         </div>
     </aside>
 </template>
+
+<style scoped>
+.cdh-suggestion {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.875rem;
+    padding: 0.9rem 1rem;
+    border-radius: var(--cdh-radius-lg, 12px);
+    background: var(--cdh-primary-subtle, #eaf7ff);
+    border: 1px solid var(--cdh-primary-border, #bfe3f7);
+    color: var(--cdh-text, #1c2833);
+}
+
+.cdh-suggestion__icon {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    border-radius: var(--cdh-radius, 8px);
+    background: var(--cdh-surface, #fff);
+    color: var(--cdh-primary-interactive, #0273c7);
+    border: 1px solid var(--cdh-primary-border, #bfe3f7);
+    font-size: 1rem;
+}
+
+.cdh-suggestion__body {
+    flex: 1;
+    min-width: 0;
+}
+
+.cdh-suggestion__title {
+    margin: 0 0 0.25rem;
+    font-size: var(--cdh-font-size-base, 0.875rem);
+    font-weight: var(--cdh-font-weight-semibold, 600);
+}
+
+.cdh-suggestion__action {
+    margin: 0 0 0.4rem;
+    font-size: var(--cdh-font-size-sm, 0.8125rem);
+    color: var(--cdh-text-muted, #5b6b7a);
+}
+
+.cdh-suggestion__evidence {
+    margin: 0 0 0.4rem;
+    padding-left: 1.15rem;
+    font-size: var(--cdh-font-size-xs, 0.75rem);
+    color: var(--cdh-text-muted, #5b6b7a);
+}
+</style>

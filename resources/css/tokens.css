@@ -22,9 +22,8 @@
     --cdh-link: #0273c7;
     --cdh-link-hover: #0367bb;
 
-    /* Alias used by the assistant surfaces, which were written before the
-       brand palette existed and fell back to the old navy when it was absent. */
-    --cdh-brand: var(--cdh-primary);
+    /* Alias used by the assistant surfaces — mapped to AA-compliant interactive blue. */
+    --cdh-brand: var(--cdh-primary-interactive);
 
     --cdh-accent: #0273c7;
     --cdh-accent-hover: #0367bb;
@@ -32,14 +31,24 @@
     --cdh-secondary: #4a5a6a;
     --cdh-secondary-hover: #3d4b58;
 
+    /* --- Sidebar palette (calm deep corporate navy + corporate blue accents) -- */
+    --cdh-sidebar-bg: #0c2742;
+    --cdh-sidebar-bg-deep: #081c30;
+    --cdh-sidebar-border: rgba(255, 255, 255, 0.1);
+    --cdh-sidebar-text: rgba(241, 246, 252, 0.88);
+    --cdh-sidebar-muted: rgba(203, 219, 236, 0.62);
+    --cdh-sidebar-hover: rgba(255, 255, 255, 0.08);
+    --cdh-sidebar-active-bg: rgba(16, 148, 214, 0.22);
+    --cdh-sidebar-active-accent: #38bdf8;
+
     /* --- Neutrals ------------------------------------------------------- */
-    --cdh-background: #f4f6f9;
+    --cdh-background: #f3f6fa;
     --cdh-surface: #ffffff;
     --cdh-surface-muted: #f8fafc;
-    --cdh-surface-sunken: #eef2f6;
+    --cdh-surface-sunken: #eef2f7;
 
-    --cdh-border: #dde3ea;
-    --cdh-border-strong: #c3ccd6;
+    --cdh-border: #e1e7ef;
+    --cdh-border-strong: #c5d0dc;
 
     --cdh-text: #1c2833;
     --cdh-text-muted: #5b6b7a;
@@ -91,36 +100,40 @@
     --cdh-space-12: 3rem;
 
     /* --- Radius ---------------------------------------------------------- */
-    --cdh-radius-sm: 3px;
-    --cdh-radius: 5px;
-    --cdh-radius-lg: 8px;
+    --cdh-radius-sm: 5px;
+    --cdh-radius: 8px;
+    --cdh-radius-lg: 12px;
+    --cdh-radius-xl: 16px;
     --cdh-radius-pill: 999px;
 
-    /* --- Shadows (subtle: an admin tool, not a landing page) ------------- */
-    --cdh-shadow-xs: 0 1px 2px rgba(16, 32, 48, 0.06);
-    --cdh-shadow-sm: 0 1px 3px rgba(16, 32, 48, 0.08), 0 1px 2px rgba(16, 32, 48, 0.04);
-    --cdh-shadow: 0 2px 6px rgba(16, 32, 48, 0.08), 0 1px 2px rgba(16, 32, 48, 0.04);
-    --cdh-shadow-lg: 0 8px 24px rgba(16, 32, 48, 0.12);
+    /* --- Shadows (subtle executive elevation) ---------------------------- */
+    --cdh-shadow-xs: 0 1px 2px rgba(12, 39, 66, 0.05);
+    --cdh-shadow-sm: 0 2px 6px rgba(12, 39, 66, 0.06), 0 1px 2px rgba(12, 39, 66, 0.04);
+    --cdh-shadow: 0 4px 12px rgba(12, 39, 66, 0.08), 0 1px 3px rgba(12, 39, 66, 0.04);
+    --cdh-shadow-lg: 0 12px 32px rgba(12, 39, 66, 0.16);
 
     /* --- Layout ---------------------------------------------------------- */
-    --cdh-sidebar-width: 15.5rem;
-    --cdh-topbar-height: 3.5rem;
-    --cdh-content-max-width: 84rem;
+    --cdh-sidebar-width: 16rem;
+    --cdh-sidebar-collapsed-width: 4.5rem;
+    --cdh-topbar-height: 3.75rem;
+    --cdh-bottom-nav-height: 4rem;
+    --cdh-content-max-width: 90rem;
 
     /* --- Focus ----------------------------------------------------------- */
-    --cdh-focus-ring: 0 0 0 3px rgba(2, 115, 199, 0.35);
-    --cdh-focus-ring-danger: 0 0 0 3px rgba(180, 35, 24, 0.3);
+    --cdh-focus-ring: 0 0 0 3px rgba(2, 115, 199, 0.28);
+    --cdh-focus-ring-danger: 0 0 0 3px rgba(180, 35, 24, 0.25);
 
     /* --- Motion ---------------------------------------------------------- */
-    --cdh-transition-fast: 120ms ease-in-out;
-    --cdh-transition: 180ms ease-in-out;
+    --cdh-transition-fast: 130ms ease-out;
+    --cdh-transition: 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
 
     /* --- Bootstrap bridge -------------------------------------------------
        Maps the tokens above onto Bootstrap's own custom properties, so the
-       framework components inherit the identity without `!important` fights.
+       framework components inherit the identity and WCAG AA contrast without
+       `!important` fights.
        ------------------------------------------------------------------- */
-    --bs-primary: var(--cdh-primary);
-    --bs-primary-rgb: 16, 148, 214;
+    --bs-primary: var(--cdh-primary-interactive);
+    --bs-primary-rgb: 2, 115, 199;
     --bs-secondary: var(--cdh-secondary);
     --bs-secondary-rgb: 74, 90, 106;
     --bs-success: var(--cdh-success);

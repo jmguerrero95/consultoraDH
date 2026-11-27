@@ -260,7 +260,18 @@ onMounted(async () => {
     try {
         const vocabulario = await a05.reports.vocabulary();
 
-        types.value = vocabulario.types;
+        // `libro_operativo` is XLSX-download-only (handled by its own panel below),
+        // and `planillas` requires `planillas.view`.
+        types.value = vocabulario.types.filter((t) => {
+            if (t.value === 'libro_operativo') {
+                return false;
+            }
+            if (t.value === 'planillas' && !auth.can('planillas.view')) {
+                return false;
+            }
+
+            return true;
+        });
         formats.value = vocabulario.formats;
     } catch {
         errorMessage.value = 'No se pudo cargar el catálogo de reportes.';
@@ -307,7 +318,7 @@ onMounted(async () => {
                     @click="descargar('pdf')"
                 >
                     <i class="bi bi-file-earmark-pdf me-1" aria-hidden="true" />
-                    Descargar PDF de morosos
+                    {{ tipo === 'cartera_vencida' ? 'Descargar PDF de morosos' : 'Descargar PDF' }}
                 </AppButton>
             </div>
         </div>
@@ -461,7 +472,7 @@ onMounted(async () => {
                         <label class="form-label" for="operador">Operador</label>
                         <input id="operador" v-model="filtros.operator" class="form-control" />
                     </div>
-                    <div class="col-12 col-md-1">
+                    <div class="col-12 col-md-auto d-grid">
                         <AppButton type="submit" variant="primary" :loading="cargando">Aplicar</AppButton>
                     </div>
                 </div>
@@ -489,9 +500,9 @@ onMounted(async () => {
                 description="Ninguna fila coincide con los filtros aplicados."
             />
 
-            <div v-else class="card">
-                <div class="table-responsive">
-                    <table class="table table-sm table-hover align-middle mb-0">
+            <div v-else class="cdh-card">
+                <div class="cdh-table-wrap">
+                    <table class="cdh-table">
                         <caption class="visually-hidden">{{ reporte.meta.title }}</caption>
                         <thead>
                             <tr>
@@ -499,7 +510,7 @@ onMounted(async () => {
                                     v-for="columna in reporte.columns"
                                     :key="columna.key"
                                     scope="col"
-                                    :class="{ 'text-end': columna.type === 'money' }"
+                                    :class="{ 'cdh-num': columna.type === 'money' }"
                                 >
                                     {{ columna.label }}
                                 </th>
@@ -510,7 +521,8 @@ onMounted(async () => {
                                 <td
                                     v-for="columna in reporte.columns"
                                     :key="columna.key"
-                                    :class="{ 'text-end': columna.type === 'money' }"
+                                    :data-label="columna.label"
+                                    :class="{ 'cdh-num': columna.type === 'money' }"
                                 >
                                     {{ fila[columna.key] ?? '—' }}
                                 </td>
@@ -519,7 +531,8 @@ onMounted(async () => {
                                 <td
                                     v-for="columna in reporte.columns"
                                     :key="columna.key"
-                                    :class="{ 'text-end': columna.type === 'money' }"
+                                    :data-label="columna.label"
+                                    :class="{ 'cdh-num': columna.type === 'money' }"
                                 >
                                     {{ total[columna.key] ?? '' }}
                                 </td>
@@ -527,7 +540,7 @@ onMounted(async () => {
                         </tbody>
                     </table>
                 </div>
-                <div class="card-footer">
+                <div class="cdh-card__body border-top pt-2 pb-2">
                     <small class="text-body-secondary">{{ reporte.meta.disclaimer }}</small>
                 </div>
             </div>

@@ -24,6 +24,8 @@ use App\Services\Ai\Tools\DocumentSearchTool;
 use App\Services\Ai\Tools\OperationalTasksTool;
 use App\Services\Ai\Tools\ReceivablesSummaryTool;
 use App\Services\Ai\Tools\ReportPreviewTool;
+use App\Services\Ai\Tools\SamuelLookupTool;
+use App\Services\Ai\Tools\SamuelReadinessTool;
 use App\Services\Ai\Tools\SupportSummaryTool;
 use App\Services\Ai\Tools\SystemStatsTool;
 use App\Services\Ai\Tools\TeamDirectoryTool;
@@ -105,6 +107,8 @@ class AiToolRegistry
             app(CreateAutomationRuleTool::class),
             app(ActivateAutomationRuleTool::class),
             app(DeactivateAutomationRuleTool::class),
+            app(SamuelLookupTool::class),
+            app(SamuelReadinessTool::class),
         ]);
     }
 

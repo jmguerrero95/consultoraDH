@@ -15,9 +15,11 @@ final readonly class TelegramQueryResult
 {
     /**
      * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>|null  $replyMarkup
      */
     public function __construct(
         public string $text,
         public array $context = [],
+        public ?array $replyMarkup = null,
     ) {}
 }

@@ -32,6 +32,7 @@ final class TelegramNotifier
      * Send an event to every enabled administrative destination subscribed to
      * it, optionally narrowed to one support conversation.
      *
+     * @param  array<string, mixed>|null  $replyMarkup
      * @return int Number of destinations the message was queued for.
      */
     public function notifyEvent(
@@ -39,6 +40,7 @@ final class TelegramNotifier
         string $message,
         ?int $conversationId = null,
         string $dedupeBase = '',
+        ?array $replyMarkup = null,
     ): int {
         if (! TelegramEventCatalog::has($event)) {
             return 0;
@@ -59,7 +61,7 @@ final class TelegramNotifier
         $queued = 0;
 
         foreach ($endpoints as $endpoint) {
-            if ($this->dispatch($endpoint, $message, $event, $dedupeBase)) {
+            if ($this->dispatch($endpoint, $message, $event, $dedupeBase, $replyMarkup, $conversationId, null)) {
                 $queued++;
             }
         }
@@ -72,12 +74,15 @@ final class TelegramNotifier
      *
      * The binding is the authorisation: a chat that is not bound to an active
      * employee is not a delivery destination, even when the row exists.
+     *
+     * @param  array<string, mixed>|null  $replyMarkup
      */
     public function notifyPersonal(
         User $user,
         string $event,
         string $message,
         string $dedupeBase,
+        ?array $replyMarkup = null,
     ): bool {
         $endpoint = TelegramEndpoint::query()
             ->where('user_id', $user->id)
@@ -88,11 +93,14 @@ final class TelegramNotifier
             return false;
         }
 
-        return $this->dispatch($endpoint, $message, $event, $dedupeBase);
+        return $this->dispatch($endpoint, $message, $event, $dedupeBase, $replyMarkup, null, (int) $user->id);
     }
 
     /**
-     * Send to a personal chat only when the employee enabled the preference.
+     * Send to a personal chat only when the employee enabled the preference
+     * and is not inside their configured quiet hours.
+     *
+     * @param  array<string, mixed>|null  $replyMarkup
      */
     public function notifyPersonalIfEnabled(
         User $user,
@@ -100,24 +108,44 @@ final class TelegramNotifier
         string $event,
         string $message,
         string $dedupeBase,
+        ?array $replyMarkup = null,
+        bool $bypassQuietHours = false,
     ): bool {
         if (! $user->notificationPreference($preference)) {
             return false;
         }
 
-        return $this->notifyPersonal($user, $event, $message, $dedupeBase);
+        if (! $bypassQuietHours && $user->isInPushQuietHours()) {
+            return false;
+        }
+
+        return $this->notifyPersonal($user, $event, $message, $dedupeBase, $replyMarkup);
     }
 
+    /**
+     * @param  array<string, mixed>|null  $replyMarkup
+     */
     private function dispatch(
         TelegramEndpoint $endpoint,
         string $message,
         string $event,
         string $dedupeBase,
+        ?array $replyMarkup = null,
+        ?int $conversationId = null,
+        ?int $recipientUserId = null,
     ): bool {
         $dedupeKey = $this->dedupeKey($event, $endpoint->id, $dedupeBase);
 
         try {
-            SendTelegramMessage::dispatch($endpoint->id, $message, $dedupeKey);
+            SendTelegramMessage::dispatch(
+                $endpoint->id,
+                $message,
+                $dedupeKey,
+                null,
+                $replyMarkup,
+                $conversationId,
+                $recipientUserId,
+            );
 
             return true;
         } catch (\Throwable $e) {

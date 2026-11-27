@@ -106,7 +106,19 @@ class AiProposalService
             throw new AiProposalNotConfirmable('Esa propuesta no le pertenece.');
         }
 
-        $proposal->update(['status' => AiActionProposal::REJECTED]);
+        $updated = AiActionProposal::query()
+            ->whereKey($proposal->id)
+            ->where('status', AiActionProposal::PENDING)
+            ->update([
+                'status' => AiActionProposal::REJECTED,
+                'updated_at' => now(),
+            ]);
+
+        if ($updated === 0) {
+            throw new AiProposalNotConfirmable('Esta propuesta ya no está pendiente.');
+        }
+
+        $proposal->refresh();
 
         $this->audit->record(AuditAction::AiProposalRejected, $user, [
             'proposal_id' => $proposal->id,

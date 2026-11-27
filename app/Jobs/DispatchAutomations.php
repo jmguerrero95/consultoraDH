@@ -245,35 +245,7 @@ class DispatchAutomations implements ShouldQueue
 
     private function calculateNextRun(AutomationRule $rule, Carbon $from): ?Carbon
     {
-        $config = $rule->trigger_config;
-        $frequency = $config['frequency'] ?? 'daily';
-        $time = $config['time'] ?? '00:00';
-
-        $next = Carbon::createFromFormat('H:i', $time)->setTimezone(config('app.timezone'));
-
-        switch ($frequency) {
-            case 'daily':
-                if ($next <= $from) {
-                    $next->addDay();
-                }
-                break;
-            case 'weekly':
-                $dayOfWeek = $config['day_of_week'] ?? 0;
-                $next->dayOfWeek = $dayOfWeek;
-                if ($next <= $from) {
-                    $next->addWeek();
-                }
-                break;
-            case 'monthly':
-                $dayOfMonth = $config['day_of_month'] ?? 1;
-                $next->day = min($dayOfMonth, $next->daysInMonth);
-                if ($next <= $from) {
-                    $next->addMonthNoOverflow();
-                }
-                break;
-        }
-
-        return $next;
+        return $rule->calculateNextRun($from);
     }
 
     private function evaluateScheduleConditions(AutomationRule $rule): bool
@@ -319,16 +291,20 @@ class DispatchAutomations implements ShouldQueue
             $dueDate = now()->addDays($daysBefore)->toDateString();
 
             $tasks = OperationalTask::where('due_on', $dueDate)
-                ->where('status', '!=', 'completed')
-                ->where('status', '!=', 'cancelled')
+                ->whereNotIn('status', ['done', 'cancelled'])
                 ->with(['assignee'])
                 ->get();
 
             foreach ($tasks as $task) {
-                $run = $this->findOrCreateAutomationRun($rule, $task->toArray(), "task_due:{$task->id}:{$dueDate}");
+                $snapshot = $task->toArray();
+                $run = $this->findOrCreateAutomationRun($rule, $snapshot, "task_due:{$task->id}:{$dueDate}");
 
                 if ($run->wasRecentlyCreated) {
-                    ExecuteAutomationRun::dispatch($run->id);
+                    if ($this->evaluateSnapshotConditions($rule, $snapshot)) {
+                        ExecuteAutomationRun::dispatch($run->id);
+                    } else {
+                        $run->update(['status' => 'skipped', 'finished_at' => now()]);
+                    }
                 }
             }
         }
@@ -358,10 +334,15 @@ class DispatchAutomations implements ShouldQueue
                 ->get();
 
             foreach ($requests as $request) {
-                $run = $this->findOrCreateAutomationRun($rule, $request->toArray(), "document_due:{$request->id}:{$dueDate}");
+                $snapshot = $request->toArray();
+                $run = $this->findOrCreateAutomationRun($rule, $snapshot, "document_due:{$request->id}:{$dueDate}");
 
                 if ($run->wasRecentlyCreated) {
-                    ExecuteAutomationRun::dispatch($run->id);
+                    if ($this->evaluateSnapshotConditions($rule, $snapshot)) {
+                        ExecuteAutomationRun::dispatch($run->id);
+                    } else {
+                        $run->update(['status' => 'skipped', 'finished_at' => now()]);
+                    }
                 }
             }
         }
@@ -404,7 +385,11 @@ class DispatchAutomations implements ShouldQueue
                     $run = $this->findOrCreateAutomationRun($rule, $clientData, "receivable_overdue:{$clientData['client_id']}:{$asOf}");
 
                     if ($run->wasRecentlyCreated) {
-                        ExecuteAutomationRun::dispatch($run->id);
+                        if ($this->evaluateSnapshotConditions($rule, $clientData)) {
+                            ExecuteAutomationRun::dispatch($run->id);
+                        } else {
+                            $run->update(['status' => 'skipped', 'finished_at' => now()]);
+                        }
                     }
                 }
 
@@ -438,21 +423,29 @@ class DispatchAutomations implements ShouldQueue
 
             foreach ($slaEvents as $event) {
                 $occurrenceKey = "sla:{$event->id}";
+                $snapshot = [
+                    'sla_event_id' => $event->id,
+                    'conversation_id' => $event->conversation_id,
+                    'client_id' => $event->conversation?->client_id,
+                    'queue_id' => $event->conversation?->queue_id,
+                    'metric' => $metric,
+                    'level' => $level,
+                ];
                 $run = AutomationRun::firstOrCreate(
                     ['automation_rule_id' => $rule->id, 'occurrence_key' => $occurrenceKey],
                     [
                         'status' => 'pending',
-                        'trigger_snapshot' => [
-                            'sla_event_id' => $event->id,
-                            'metric' => $metric,
-                            'level' => $level,
-                        ],
+                        'trigger_snapshot' => $snapshot,
                         'started_at' => now(),
                     ]
                 );
 
                 if ($run->wasRecentlyCreated) {
-                    ExecuteAutomationRun::dispatch($run->id);
+                    if ($this->evaluateSnapshotConditions($rule, $snapshot)) {
+                        ExecuteAutomationRun::dispatch($run->id);
+                    } else {
+                        $run->update(['status' => 'skipped', 'finished_at' => now()]);
+                    }
                 }
             }
         }
@@ -501,13 +494,63 @@ class DispatchAutomations implements ShouldQueue
         };
     }
 
+    /**
+     * Evaluate `condition_config` against a trigger snapshot array (for non-audit triggers).
+     *
+     * @param  array<string, mixed>  $snapshot
+     */
+    private function evaluateSnapshotConditions(AutomationRule $rule, array $snapshot): bool
+    {
+        $conditions = $rule->condition_config;
+        if (empty($conditions)) {
+            return true;
+        }
+
+        foreach ($conditions as $condition) {
+            if (! is_array($condition)) {
+                continue;
+            }
+
+            $field = $condition['field'] ?? null;
+            $operator = $condition['operator'] ?? 'eq';
+            $value = $condition['value'] ?? null;
+
+            if (! $field) {
+                continue;
+            }
+
+            $actual = $snapshot[$field] ?? null;
+            if ($actual === null) {
+                return false;
+            }
+
+            $matched = match ($operator) {
+                'eq' => $actual == $value,
+                'neq' => $actual != $value,
+                'in' => is_array($value) && in_array($actual, $value),
+                'gte' => $actual >= $value,
+                'lte' => $actual <= $value,
+                'exists' => $actual !== null,
+                default => true,
+            };
+
+            if (! $matched) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private function getEventFieldValue(AuditEvent $event, string $field): mixed
     {
+        $metadata = is_array($event->metadata) ? $event->metadata : [];
+
         return match ($field) {
             'action_name' => $event->action,
             'subject_type' => $event->subject_type,
             'subject_id' => $event->subject_id,
-            default => $event->metadata?->{$field} ?? null,
+            default => $metadata[$field] ?? null,
         };
     }
 }

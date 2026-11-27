@@ -16,7 +16,7 @@ test.describe('login screen', () => {
 
         // Branding. On the login screen the wordmark is not a link: there is
         // nowhere to navigate to before signing in.
-        await expect(page.locator('.cdh-wordmark__name').first()).toHaveText(/Consultora\s*DH/);
+        await expect(page.getByAltText(/Consultora\s*DH/i).first()).toBeVisible();
 
         // The form, with accessible names rather than placeholder-only labels.
         await expect(page.getByRole('heading', { name: 'Iniciar sesión' })).toBeVisible();

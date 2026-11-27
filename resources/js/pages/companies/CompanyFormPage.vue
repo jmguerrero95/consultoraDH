@@ -128,23 +128,26 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-    <section class="cdh-content">
+    <div>
         <header class="cdh-page-header">
             <div>
                 <h1 class="cdh-page-header__title">
                     {{ isEditing ? 'Editar empresa' : 'Nueva empresa' }}
                 </h1>
                 <p class="cdh-page-header__subtitle">
-                    No se guardan credenciales de acceso a portales de terceros.
+                    Registre la razón social, el NIT y los datos de contacto de la empresa empleadora.
                 </p>
             </div>
+
+            <AppButton variant="secondary" icon="bi-arrow-left" :to="{ name: 'companies' }">
+                Volver a empresas
+            </AppButton>
         </header>
 
         <AppLoading v-if="loading" label="Cargando empresa" />
 
-        <AppAlert v-else-if="formError" variant="danger" :title="formError" class="mb-4" />
-
         <form v-else class="cdh-stack-4" novalidate @submit.prevent="submit">
+            <AppAlert v-if="formError" variant="danger" :title="formError" />
             <fieldset class="cdh-card">
                 <legend class="cdh-card__title">Identificación</legend>
                 <div class="cdh-card__body cdh-grid-2">
@@ -226,14 +229,14 @@ async function submit(): Promise<void> {
                 </div>
             </fieldset>
 
-            <div v-if="canSubmit" class="d-flex gap-2">
+            <div v-if="canSubmit" class="d-flex flex-wrap gap-2 pt-2">
                 <AppButton type="submit" :busy="submitting" icon="bi-check-lg">
                     {{ isEditing ? 'Guardar cambios' : 'Crear empresa' }}
                 </AppButton>
-                <AppButton variant="ghost" @click="router.back()">Cancelar</AppButton>
+                <AppButton variant="secondary" :to="{ name: 'companies' }">Cancelar</AppButton>
             </div>
 
             <AppAlert v-else variant="info" title="No tiene permiso para crear ni modificar empresas." />
         </form>
-    </section>
+    </div>
 </template>

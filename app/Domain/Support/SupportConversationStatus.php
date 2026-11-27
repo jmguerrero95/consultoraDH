@@ -56,4 +56,15 @@ enum SupportConversationStatus: string
     {
         return $this === self::Closed;
     }
+
+    public function label(): string
+    {
+        return match ($this) {
+            self::Open => 'Abierta',
+            self::WaitingStaff => 'Esperando equipo',
+            self::WaitingClient => 'Esperando cliente',
+            self::Resolved => 'Resuelta',
+            self::Closed => 'Cerrada',
+        };
+    }
 }

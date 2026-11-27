@@ -6,8 +6,9 @@ import AppAlert from '@/components/ui/AppAlert.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppEmptyState from '@/components/ui/AppEmptyState.vue';
 import AppLoading from '@/components/ui/AppLoading.vue';
+import FilterBar from '@/components/ui/FilterBar.vue';
 import { useDebouncedRef } from '@/composables/useDebouncedRef';
-import { pesos } from '@/composables/useFormatters';
+import { etiquetaMes, pesos } from '@/composables/useFormatters';
 import { useAuthStore } from '@/stores/auth';
 import { a05 } from '@/services/a05';
 import { businessApi } from '@/services/api';
@@ -136,148 +137,183 @@ const hayFiltros = computed(
         status.value !== '',
 );
 
+const secondaryFilterCount = computed(
+    () =>
+        (periodId.value !== '' ? 1 : 0) +
+        (companyId.value !== '' ? 1 : 0) +
+        (operator.value !== '' ? 1 : 0) +
+        (status.value !== '' ? 1 : 0),
+);
+
 function limpiarFiltros(): void {
     search.value = '';
     periodId.value = '';
     companyId.value = '';
     operator.value = '';
     status.value = '';
+    void cargar();
+}
+
+function statusBadge(value: string): string {
+    return {
+        draft: 'cdh-badge--neutral',
+        ready: 'cdh-badge--info',
+        submitted: 'cdh-badge--warning',
+        paid: 'cdh-badge--success',
+        cancelled: 'cdh-badge--danger',
+    }[value] ?? 'cdh-badge--neutral';
 }
 </script>
 
 <template>
-    <div class="container-fluid py-4">
-        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-            <h1 class="h4 mb-0">Planillas</h1>
+    <div>
+        <header class="cdh-page-header">
+            <div>
+                <h1 class="cdh-page-header__title">Planillas</h1>
+                <p class="cdh-page-header__subtitle">
+                    Liquidación mensual de aportes de seguridad social por empresa.
+                </p>
+            </div>
 
-            <RouterLink
+            <AppButton
                 v-if="auth.can('planillas.create')"
+                icon="bi-plus-lg"
                 to="/planillas/nueva"
-                class="btn btn-primary"
             >
-                <i class="bi bi-plus-lg me-1" aria-hidden="true" />
                 Generar planilla
-            </RouterLink>
-        </div>
+            </AppButton>
+        </header>
 
         <AppAlert v-if="errorMessage" variant="danger" :message="errorMessage" class="mb-3" />
 
-        <form class="card mb-3" @submit.prevent="cargar">
-            <div class="card-body">
-                <div class="row g-2 align-items-end">
-                    <div class="col-12 col-md-4">
-                        <label class="form-label" for="buscar">Referencia o número</label>
-                        <input
-                            id="buscar"
-                            v-model="search"
-                            type="search"
-                            class="form-control"
-                            placeholder="Buscar…"
-                        />
-                    </div>
-                    <div class="col-6 col-md-2">
-                        <label class="form-label" for="periodo">Periodo</label>
-                        <select id="periodo" v-model="periodId" class="form-select">
-                            <option value="">Todos</option>
-                            <option v-for="p in periods" :key="p.id" :value="p.id">
-                                {{ p.period_month }}
-                            </option>
-                        </select>
-                    </div>
-                    <div class="col-6 col-md-2">
-                        <label class="form-label" for="empresa">Empresa</label>
-                        <select id="empresa" v-model="companyId" class="form-select">
-                            <option value="">Todas</option>
-                            <option v-for="c in companies" :key="c.id" :value="c.id">
-                                {{ c.legal_name }}
-                            </option>
-                        </select>
-                    </div>
-                    <div class="col-6 col-md-1">
-                        <label class="form-label" for="operador">Operador</label>
-                        <select id="operador" v-model="operator" class="form-select">
-                            <option value="">Todos</option>
-                            <option v-for="o in operators" :key="o.value" :value="o.value">
-                                {{ o.label }}
-                            </option>
-                        </select>
-                    </div>
-                    <div class="col-6 col-md-1">
-                        <label class="form-label" for="estado">Estado</label>
-                        <select id="estado" v-model="status" class="form-select">
-                            <option value="">Todos</option>
-                            <option v-for="s in statuses" :key="s.value" :value="s.value">
-                                {{ s.label }}
-                            </option>
-                        </select>
-                    </div>
+        <form @submit.prevent="cargar">
+            <FilterBar
+                label="Filtrar planillas"
+                :active-count="secondaryFilterCount"
+                :has-filters="hayFiltros"
+                @clear="limpiarFiltros"
+            >
+                <template #search>
+                    <label class="cdh-form-label" for="buscar">Referencia o número</label>
+                    <input
+                        id="buscar"
+                        v-model="search"
+                        type="search"
+                        class="form-control form-control-sm"
+                        placeholder="Buscar por referencia o número…"
+                    />
+                </template>
+
+                <div class="cdh-filters__field">
+                    <label class="cdh-form-label" for="periodo">Periodo</label>
+                    <select id="periodo" v-model="periodId" class="form-select form-select-sm">
+                        <option value="">Todos</option>
+                        <option v-for="p in periods" :key="p.id" :value="p.id">
+                            {{ etiquetaMes(p.period_month.slice(0, 7)) }}
+                        </option>
+                    </select>
                 </div>
-            </div>
-            <div class="card-footer d-flex gap-2">
-                <AppButton type="submit" variant="primary" :loading="loading">Aplicar</AppButton>
-                <AppButton v-if="hayFiltros" variant="ghost" @click="limpiarFiltros">
-                    Limpiar
-                </AppButton>
-            </div>
+
+                <div class="cdh-filters__field">
+                    <label class="cdh-form-label" for="empresa">Empresa</label>
+                    <select id="empresa" v-model="companyId" class="form-select form-select-sm">
+                        <option value="">Todas</option>
+                        <option v-for="c in companies" :key="c.id" :value="c.id">
+                            {{ c.legal_name }}
+                        </option>
+                    </select>
+                </div>
+
+                <div class="cdh-filters__field">
+                    <label class="cdh-form-label" for="operador">Operador</label>
+                    <select id="operador" v-model="operator" class="form-select form-select-sm">
+                        <option value="">Todos</option>
+                        <option v-for="o in operators" :key="o.value" :value="o.value">
+                            {{ o.label }}
+                        </option>
+                    </select>
+                </div>
+
+                <div class="cdh-filters__field">
+                    <label class="cdh-form-label" for="estado">Estado</label>
+                    <select id="estado" v-model="status" class="form-select form-select-sm">
+                        <option value="">Todos</option>
+                        <option v-for="s in statuses" :key="s.value" :value="s.value">
+                            {{ s.label }}
+                        </option>
+                    </select>
+                </div>
+
+                <div class="cdh-filters__field">
+                    <AppButton type="submit" variant="primary" size="sm" :loading="loading">
+                        Aplicar
+                    </AppButton>
+                </div>
+            </FilterBar>
         </form>
 
-        <AppLoading v-if="loading" />
+        <AppLoading v-if="loading" label="Cargando planillas…" />
 
         <AppEmptyState
             v-else-if="!errorMessage && rows.length === 0"
             title="Sin planillas"
             description="No hay planillas que coincidan con los filtros aplicados."
+            icon="bi-table"
+            :action-label="hayFiltros ? 'Limpiar filtros' : auth.can('planillas.create') ? 'Generar planilla' : null"
+            :action-to="hayFiltros ? null : '/planillas/nueva'"
+            @action="hayFiltros ? limpiarFiltros() : undefined"
         />
 
-        <div v-else-if="rows.length > 0" class="card">
-            <div class="table-responsive">
-                <table class="table table-hover align-middle mb-0">
-                    <caption class="visually-hidden">Planillas</caption>
-                    <thead>
-                        <tr>
-                            <th scope="col">Empresa</th>
-                            <th scope="col">Periodo</th>
-                            <th scope="col">Operador</th>
-                            <th scope="col">Referencia</th>
-                            <th scope="col">Estado</th>
-                            <th scope="col" class="text-end">Personas</th>
-                            <th scope="col" class="text-end">Total liquidado</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr v-for="fila in rows" :key="fila.id">
-                            <td>
-                                <RouterLink :to="`/planillas/${fila.id}`">
-                                    {{ fila.company_name }}
-                                </RouterLink>
-                            </td>
-                            <td>{{ fila.period_month?.slice(0, 7) ?? '—' }}</td>
-                            <td>{{ fila.operator_label ?? '—' }}</td>
-                            <td>
-                                <span v-if="fila.reference">{{ fila.reference }}</span>
-                                <span v-else-if="fila.sheet_number">{{ fila.sheet_number }}</span>
-                                <span v-else class="text-body-secondary">—</span>
-                            </td>
-                            <td>
-                                <span
-                                    class="badge"
-                                    :class="{
-                                        'text-bg-secondary': fila.status === 'draft',
-                                        'text-bg-info': fila.status === 'ready',
-                                        'text-bg-primary': fila.status === 'submitted',
-                                        'text-bg-success': fila.status === 'paid',
-                                        'text-bg-danger': fila.status === 'cancelled',
-                                    }"
-                                >
-                                    {{ fila.status_label }}
-                                </span>
-                            </td>
-                            <td class="text-end">{{ fila.included_line_count }}</td>
-                            <td class="text-end">{{ pesos(fila.total_liquidated_cop) }}</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
+        <div v-else-if="rows.length > 0" class="cdh-table-wrap">
+            <table class="cdh-table">
+                <caption class="cdh-visually-hidden">Planillas</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">Empresa</th>
+                        <th scope="col">Periodo</th>
+                        <th scope="col">Operador</th>
+                        <th scope="col">Referencia</th>
+                        <th scope="col">Estado</th>
+                        <th scope="col" class="text-end">Personas</th>
+                        <th scope="col" class="text-end">Total liquidado</th>
+                        <th scope="col"><span class="cdh-visually-hidden">Acciones</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="fila in rows" :key="fila.id">
+                        <td data-label="Empresa">
+                            <RouterLink :to="`/planillas/${fila.id}`" class="cdh-table__link">
+                                {{ fila.company_name }}
+                            </RouterLink>
+                        </td>
+                        <td data-label="Periodo">
+                            {{ fila.period_month ? etiquetaMes(fila.period_month.slice(0, 7)) : '—' }}
+                        </td>
+                        <td data-label="Operador">{{ fila.operator_label ?? '—' }}</td>
+                        <td data-label="Referencia">
+                            <span v-if="fila.reference" class="cdh-mono">{{ fila.reference }}</span>
+                            <span v-else-if="fila.sheet_number" class="cdh-mono">{{ fila.sheet_number }}</span>
+                            <span v-else class="cdh-text-muted">—</span>
+                        </td>
+                        <td data-label="Estado">
+                            <span class="cdh-badge" :class="statusBadge(fila.status ?? '')">
+                                {{ fila.status_label }}
+                            </span>
+                        </td>
+                        <td data-label="Personas" class="text-end cdh-table__numeric">
+                            {{ fila.included_line_count }}
+                        </td>
+                        <td data-label="Total liquidado" class="text-end cdh-table__numeric">
+                            ${{ pesos(fila.total_liquidated_cop) }}
+                        </td>
+                        <td data-label="Acciones" class="cdh-table__actions">
+                            <RouterLink :to="`/planillas/${fila.id}`" class="cdh-link">
+                                Ver planilla
+                            </RouterLink>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
         </div>
     </div>
 </template>

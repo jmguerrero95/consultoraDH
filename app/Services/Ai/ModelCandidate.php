@@ -35,6 +35,7 @@ final readonly class ModelCandidate
         'api.cloudflare.com' => 'cloudflare',
         'generativelanguage.googleapis.com' => 'gemini',
         'opencode.ai' => 'opencode_zen',
+        'api.cohere.ai' => 'cohere',
     ];
 
     /**

@@ -359,7 +359,7 @@ it('records the failure of a claimed delivery when the endpoint disappears', fun
     // One fake that answers 500 first and 200 second: the two attempts have to
     // see different outcomes for the retry to mean anything.
     Http::fakeSequence('api.telegram.org/*')
-        ->push(['ok' => false], 500)
+        ->push(['ok' => false], 429)
         ->push(['ok' => true], 200);
 
     try {

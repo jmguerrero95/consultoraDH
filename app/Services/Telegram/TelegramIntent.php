@@ -26,6 +26,8 @@ enum TelegramIntent: string
     case Sheets = 'sheets';
     case Documents = 'documents';
     case SendDocument = 'send_document';
+    case Support = 'support';
+    case Summary = 'summary';
     case Help = 'help';
     case Unknown = 'unknown';
 

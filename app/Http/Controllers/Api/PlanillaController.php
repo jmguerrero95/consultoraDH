@@ -83,7 +83,7 @@ final class PlanillaController extends Controller
             });
         }
 
-        $sheets = $query->paginate(min($request->integer('per_page', 20), 100));
+        $sheets = $query->paginate(max(1, min($request->integer('per_page', 20), 100)));
 
         return response()->json($this->exporter->listSummary($sheets->items()) + [
             'pagination' => [
@@ -144,12 +144,18 @@ final class PlanillaController extends Controller
 
     public function submit(ContributionSheet $planilla, Request $request): JsonResponse
     {
+        $validated = $request->validate([
+            'sheet_number' => ['nullable', 'string', 'max:100'],
+            'reference' => ['nullable', 'string', 'max:100'],
+            'submitted_on' => ['required', 'date'],
+        ]);
+
         try {
             $sheet = $this->submitter->handle(
                 $planilla,
-                $request->input('sheet_number'),
-                $request->input('reference'),
-                $request->string('submitted_on')->toString(),
+                $validated['sheet_number'] ?? null,
+                $validated['reference'] ?? null,
+                $validated['submitted_on'],
                 $request->user(),
             );
         } catch (SheetNotApplicable $e) {
@@ -161,8 +167,12 @@ final class PlanillaController extends Controller
 
     public function markPaid(ContributionSheet $planilla, Request $request): JsonResponse
     {
+        $validated = $request->validate([
+            'paid_on' => ['required', 'date'],
+        ]);
+
         try {
-            $sheet = $this->marker->handle($planilla, $request->string('paid_on')->toString(), $request->user());
+            $sheet = $this->marker->handle($planilla, $validated['paid_on'], $request->user());
         } catch (SheetNotApplicable $e) {
             return response()->json(['message' => $e->getMessage(), 'reason' => $e->reason], 409);
         }

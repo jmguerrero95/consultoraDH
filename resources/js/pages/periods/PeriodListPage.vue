@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 
 import AppAlert from '@/components/ui/AppAlert.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -126,6 +126,7 @@ async function load(): Promise<void> {
 }
 
 onMounted(() => void load());
+watch(page, () => void load());
 
 // --- Opening a month ---------------------------------------------------------
 const openDialog = ref(false);
@@ -405,7 +406,9 @@ const generationSummary = computed(() => {
                         -->
                         <span>Aplicado</span>
                     </p>
-                    <p class="cdh-stat__value">{{ pesos(current ? current.total_paid_cop : 0) }}</p>
+                    <p class="cdh-stat__value">
+                        {{ puedeVerDinero ? pesos(current ? current.total_paid_cop : 0) : '—' }}
+                    </p>
                     <p class="cdh-stat__hint">Aplicado a obligaciones del periodo</p>
                 </article>
             </div>

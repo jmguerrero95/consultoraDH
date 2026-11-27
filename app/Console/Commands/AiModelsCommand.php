@@ -68,15 +68,18 @@ final class AiModelsCommand extends Command
                 $row['priority'],
                 $row['provider'],
                 $row['model'],
-                $row['tools'] ? 'sí' : 'no',
-                $row['state'],
+                $row['data_policy'] ?? '—',
+                $row['tools'] ? (($row['tools_demonstrated'] ?? false) ? 'sí (ok)' : 'sí') : 'no',
+                $row['state'].(($row['near_rate_limit'] ?? false) ? ' (cerca límite)' : ''),
                 $row['cooldown_seconds'] > 0 ? $this->human((int) $row['cooldown_seconds']) : '—',
-                $row['last_latency_ms'] === null ? '—' : $row['last_latency_ms'].'ms',
+                $row['ewma_latency_ms'] === null
+                    ? ($row['last_latency_ms'] === null ? '—' : $row['last_latency_ms'].'ms')
+                    : $row['ewma_latency_ms'].'ms',
             ];
         }
 
         $this->table(
-            ['prio', 'proveedor', 'modelo', 'tools', 'estado', 'enfriando', 'última latencia'],
+            ['prio', 'proveedor', 'modelo', 'política', 'tools', 'estado', 'enfriando', 'latencia (EWMA)'],
             $rows,
         );
 

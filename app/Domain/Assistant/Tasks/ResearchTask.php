@@ -167,9 +167,11 @@ final class ResearchTask implements AiTaskHandler
             $this->outbound->addPrivateSource($source['title'].' '.$source['snippet']);
         }
 
+        $searchQuery = mb_substr($question, 0, 500);
+
         foreach ([
-            ['tool' => 'document_search', 'arguments' => ['query' => $question, 'max_results' => 5], 'private' => true],
-            ['tool' => 'web_search', 'arguments' => ['query' => $question, 'max_results' => 5], 'private' => false],
+            ['tool' => 'document_search', 'arguments' => ['query' => $searchQuery, 'limit' => 5], 'private' => true],
+            ['tool' => 'web_search', 'arguments' => ['query' => $searchQuery, 'max_results' => 5], 'private' => false],
         ] as $attempt) {
             try {
                 $output = $this->tools->executeRead($attempt['tool'], $attempt['arguments'], $user);
@@ -268,7 +270,7 @@ final class ResearchTask implements AiTaskHandler
         $rows = [];
 
         if (is_array($output)) {
-            $rows = $output['results'] ?? $output['passages'] ?? $output;
+            $rows = $output['results'] ?? $output['passages'] ?? $output['documents'] ?? $output;
         }
 
         if (! is_array($rows)) {
@@ -283,12 +285,22 @@ final class ResearchTask implements AiTaskHandler
             }
 
             $url = (string) ($row['url'] ?? '');
+            $snippet = trim((string) ($row['snippet'] ?? $row['content'] ?? $row['description'] ?? ''));
+
+            if ($snippet === '' && is_string($row['original_name'] ?? null)) {
+                $parts = array_filter([
+                    $row['client_name'] ?? null,
+                    $row['document_type_name'] ?? null,
+                    $row['original_name'] ?? null,
+                ], static fn ($v): bool => is_string($v) && trim($v) !== '');
+                $snippet = implode(' · ', $parts);
+            }
 
             $out[] = [
-                'title' => trim((string) ($row['title'] ?? '')) ?: $url,
+                'title' => trim((string) ($row['title'] ?? $row['original_name'] ?? '')) ?: $url,
                 'url' => $url,
-                'domain' => (string) ($row['domain'] ?? ($url !== '' ? parse_url($url, PHP_URL_HOST) : '')),
-                'snippet' => trim((string) ($row['snippet'] ?? $row['content'] ?? '')),
+                'domain' => (string) ($row['domain'] ?? ($url !== '' ? parse_url($url, PHP_URL_HOST) : 'documento')),
+                'snippet' => $snippet,
             ];
         }
 
@@ -450,22 +462,18 @@ final class ResearchTask implements AiTaskHandler
     {
         preg_match_all('/\[(\d+)\]/', $text, $matches);
 
-        if ($matches[0] === []) {
-            // No citations at all. Allowed: a summary that simply restates the
-            // sources is not a fabrication, and requiring citations would reject
-            // a perfectly good answer over formatting.
-            return true;
-        }
+        if ($matches[0] !== []) {
+            $available = array_map(static fn (array $s): int => $s['n'], $catalogue);
 
-        $available = array_map(static fn (array $s): int => $s['n'], $catalogue);
-
-        foreach ($matches[1] as $number) {
-            if (! in_array((int) $number, $available, true)) {
-                return false;
+            foreach ($matches[1] as $number) {
+                if (! in_array((int) $number, $available, true)) {
+                    return false;
+                }
             }
         }
 
-        // And no URL that was not retrieved.
+        // Always verify every URL mentioned in the text, even when the model
+        // omitted [N] bracket citations: an unretrieved URL is always a fabrication.
         preg_match_all('~https?://[^\s\]\)]+~', $text, $urls);
 
         if ($urls[0] === []) {

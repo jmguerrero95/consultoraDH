@@ -37,9 +37,9 @@ function atomicTask(int $assigneeId, array $overrides = []): OperationalTask
     return OperationalTask::factory()->create([
         'assigned_to' => $assigneeId,
         'status' => TaskStatus::Pending,
-        'reminder_at' => now()->subMinutes(40),
-        'reminder_sent_at' => now()->subMinutes(30),
-        'reminder_received_at' => now()->subMinutes(20),
+        'reminder_at' => now()->subMinute(),
+        'reminder_sent_at' => null,
+        'reminder_received_at' => null,
         'reminder_dismissed_at' => null,
         'reminder_second_sent_at' => null,
         'reminder_attempts' => 0,
@@ -72,7 +72,7 @@ it('commits the notification and the delivery marker in one transaction', functi
 
     // The marker and the notification committed together: the stage is settled
     // and the reservation is released.
-    expect($task->reminder_second_sent_at)->not->toBeNull()
+    expect($task->reminder_sent_at)->not->toBeNull()
         ->and($task->reminder_delivery_token)->toBeNull();
 });
 
@@ -108,7 +108,7 @@ it('rolls back the notification and skips Push when the reservation was taken ov
 
     $task->refresh();
 
-    expect($task->reminder_second_sent_at)->toBeNull();
+    expect($task->reminder_sent_at)->toBeNull();
 });
 
 it('does not touch a reservation owned by another worker', function (): void {

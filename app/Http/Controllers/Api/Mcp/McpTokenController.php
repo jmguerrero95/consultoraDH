@@ -29,10 +29,12 @@ final class McpTokenController extends Controller
                 ->orderByDesc('created_at')
                 ->get();
         } else {
-            // Admins can see all tokens
+            // Admins can see all tokens (without exposing token_hash or full User models)
+            $perPage = max(1, min(100, $request->integer('per_page', 25)));
             $tokens = McpToken::with('user')
                 ->orderByDesc('created_at')
-                ->paginate($request->integer('per_page', 25));
+                ->paginate($perPage)
+                ->through(fn (McpToken $t): array => $this->presentToken($t));
 
             return response()->json($tokens);
         }
@@ -86,14 +88,16 @@ final class McpTokenController extends Controller
     /**
      * Show a specific token (hash never exposed).
      */
-    public function show(Request $request, McpToken $token): JsonResponse
+    public function show(Request $request, McpToken $mcpToken): JsonResponse
     {
-        if ($request->user()->cannot('mcp.tokens.manage') && $token->user_id !== $request->user()->id) {
+        if ($request->user()->cannot('mcp.tokens.manage') && $mcpToken->user_id !== $request->user()->id) {
             return response()->json(['error' => 'No tiene permiso para ver este token.'], 403);
         }
 
+        $mcpToken->loadMissing('user');
+
         return response()->json([
-            'token' => $this->presentToken($token),
+            'token' => $this->presentToken($mcpToken),
         ]);
     }
 
@@ -102,18 +106,19 @@ final class McpTokenController extends Controller
      *
      * Requires mcp.tokens.manage permission or ownership.
      */
-    public function destroy(Request $request, McpToken $token): JsonResponse
+    public function destroy(Request $request, McpToken $mcpToken): JsonResponse
     {
-        if ($request->user()->cannot('mcp.tokens.manage') && $token->user_id !== $request->user()->id) {
+        if ($request->user()->cannot('mcp.tokens.manage') && $mcpToken->user_id !== $request->user()->id) {
             return response()->json(['error' => 'No tiene permiso para revocar este token.'], 403);
         }
 
-        $token->revoke();
+        $mcpToken->revoke();
+        $mcpToken->refresh();
 
         return response()->json([
             'revoked' => true,
-            'token_id' => $token->id,
-            'revoked_at' => $token->revoked_at->toDateTimeString(),
+            'token_id' => $mcpToken->id,
+            'revoked_at' => $mcpToken->revoked_at?->toDateTimeString(),
         ]);
     }
 

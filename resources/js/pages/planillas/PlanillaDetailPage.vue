@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 
 import AppAlert from '@/components/ui/AppAlert.vue';
@@ -147,6 +147,7 @@ async function cargar(): Promise<void> {
 }
 
 onMounted(cargar);
+watch(id, () => void cargar());
 
 async function validar(): Promise<void> {
     actionError.value = null;

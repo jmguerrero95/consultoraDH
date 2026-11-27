@@ -176,6 +176,10 @@ class SupportConversationController extends Controller
                 'message' => $e->getMessage(),
                 'code' => $e->reason,
             ], 422);
+        } catch (\DomainException $e) {
+            return response()->json(['message' => $e->getMessage()], 409);
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
         }
 
         return response()->json($message->load('attachments'), 201);
@@ -203,6 +207,10 @@ class SupportConversationController extends Controller
                 'message' => $e->getMessage(),
                 'code' => $e->reason,
             ], 422);
+        } catch (\DomainException $e) {
+            return response()->json(['message' => $e->getMessage()], 409);
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
         }
 
         return response()->json($message->load('attachments'), 201);
@@ -244,7 +252,13 @@ class SupportConversationController extends Controller
 
         $assignee = $validated['user_id'] === null ? null : User::findOrFail($validated['user_id']);
 
-        $conversation = app(AssignConversation::class)->execute($conversation, $assignee, $request->user());
+        try {
+            $conversation = app(AssignConversation::class)->execute($conversation, $assignee, $request->user());
+        } catch (\DomainException $e) {
+            return response()->json(['message' => $e->getMessage()], 409);
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
 
         return response()->json($conversation->load('assignee'));
     }
@@ -266,7 +280,13 @@ class SupportConversationController extends Controller
             ? User::find($validated['assignee_user_id'])
             : null;
 
-        $conversation = app(ChangeConversationQueue::class)->execute($conversation, $newQueue, $request->user(), $newAssignee);
+        try {
+            $conversation = app(ChangeConversationQueue::class)->execute($conversation, $newQueue, $request->user(), $newAssignee);
+        } catch (\DomainException $e) {
+            return response()->json(['message' => $e->getMessage()], 409);
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
 
         return response()->json($conversation->load('queue', 'assignee'));
     }
@@ -279,7 +299,13 @@ class SupportConversationController extends Controller
             'priority' => ['required', Rule::in(['normal', 'high', 'urgent'])],
         ]);
 
-        $conversation = app(ChangeConversationPriority::class)->execute($conversation, SupportConversationPriority::from($validated['priority']));
+        try {
+            $conversation = app(ChangeConversationPriority::class)->execute($conversation, SupportConversationPriority::from($validated['priority']));
+        } catch (\DomainException $e) {
+            return response()->json(['message' => $e->getMessage()], 409);
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
 
         return response()->json($conversation);
     }
@@ -288,7 +314,11 @@ class SupportConversationController extends Controller
     {
         $this->authorizeConversationAccess($request->user(), $conversation);
 
-        $conversation = app(ResolveConversation::class)->execute($conversation, $request->user());
+        try {
+            $conversation = app(ResolveConversation::class)->execute($conversation, $request->user());
+        } catch (\DomainException $e) {
+            return response()->json(['message' => $e->getMessage()], 409);
+        }
 
         return response()->json($conversation);
     }
@@ -310,7 +340,11 @@ class SupportConversationController extends Controller
     {
         $this->authorizeConversationAccess($request->user(), $conversation);
 
-        $conversation = app(ReopenConversation::class)->execute($conversation, $request->user());
+        try {
+            $conversation = app(ReopenConversation::class)->execute($conversation, $request->user());
+        } catch (\DomainException $e) {
+            return response()->json(['message' => $e->getMessage()], 409);
+        }
 
         return response()->json($conversation);
     }

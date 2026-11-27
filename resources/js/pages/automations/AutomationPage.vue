@@ -171,6 +171,7 @@ const form = reactive({
     description: '',
     trigger_type: 'schedule' as AutomationTriggerType,
     trigger_config: {} as Record<string, unknown>,
+    condition_config: [] as unknown[],
     actions: [] as DraftAction[],
 });
 
@@ -201,6 +202,7 @@ function openCreate(): void {
     form.description = '';
     form.trigger_type = 'schedule';
     form.trigger_config = {};
+    form.condition_config = [];
     form.actions = [{ action_type: 'internal_notification', config: {} }];
     formError.value = null;
 
@@ -213,9 +215,12 @@ function openEdit(rule: AutomationRule): void {
     form.description = rule.description ?? '';
     form.trigger_type = rule.trigger_type;
     form.trigger_config = { ...rule.trigger_config };
+    form.condition_config = Array.isArray(rule.condition_config) ? [...rule.condition_config] : [];
     form.actions = (rule.actions ?? []).map((action) => ({
         action_type: action.action_type,
-        config: { ...action.config },
+        config: Object.fromEntries(
+            Object.entries(action.config ?? {}).map(([k, v]) => [k, Array.isArray(v) ? v.join(', ') : v]),
+        ),
     }));
     formError.value = null;
 
@@ -226,11 +231,23 @@ function openEdit(rule: AutomationRule): void {
  * Coerce a raw field into the type the vocabulary declares.
  *
  * The inputs are text; `days_before` has to be sent as a number or the server
- * compares the string to an integer and finds nothing.
+ * compares the string to an integer and finds nothing. Array fields such as
+ * `user_ids` accept comma-separated integer IDs.
  */
 function castField(field: VocabularyField, raw: unknown): unknown {
     if (raw === '' || raw === null || raw === undefined) {
         return null;
+    }
+
+    if (field.type === 'array') {
+        if (Array.isArray(raw)) {
+            return raw.map((item) => Number(item)).filter((item) => Number.isInteger(item) && item > 0);
+        }
+
+        return String(raw)
+            .split(',')
+            .map((part) => Number(part.trim()))
+            .filter((item) => Number.isInteger(item) && item > 0);
     }
 
     return field.type === 'integer' ? Number(raw) : raw;
@@ -244,11 +261,11 @@ function payload(): AutomationRulePayload {
         trigger_config: Object.fromEntries(
             Object.entries(form.trigger_config)
                 .filter(([, value]) => value !== null && value !== '')
-                .map(([key, value]) => [key, castField(triggerFields()[key] ?? { type: 'string' }, value)]),
+                .map(([key, value]) => [key, castField(triggerFields()[key] ?? { type: 'string', label: key }, value)]),
         ),
-        // A schedule trigger takes no conditions: the server refuses them, and
-        // sending the ones a copied rule may still carry would be refused too.
-        condition_config: form.trigger_type === 'schedule' ? [] : [],
+        // A schedule trigger takes no conditions; other triggers preserve any
+        // existing conditions rather than silently wiping them on edit.
+        condition_config: form.trigger_type === 'schedule' ? [] : form.condition_config,
         actions: form.actions.map((action, index) => ({
             action_type: action.action_type,
             config: Object.fromEntries(
@@ -256,7 +273,7 @@ function payload(): AutomationRulePayload {
                     .filter(([, value]) => value !== null && value !== '')
                     .map(([key, value]) => [
                         key,
-                        castField(actionFields(action.action_type)[key] ?? { type: 'string' }, value),
+                        castField(actionFields(action.action_type)[key] ?? { type: 'string', label: key }, value),
                     ]),
             ),
             position: index,
@@ -512,6 +529,7 @@ async function toggleActive(rule: AutomationRule): Promise<void> {
                         :name="`trigger-${key}`"
                         :model-value="String(form.trigger_config[key] ?? '')"
                         :options="fieldOptions(field)"
+                        :empty-label="field.options ? 'Seleccione una opción' : undefined"
                         :disabled="editing !== null && editing.active"
                         @update:model-value="form.trigger_config[key] = $event"
                     />
@@ -552,8 +570,10 @@ async function toggleActive(rule: AutomationRule): Promise<void> {
                             :key="key"
                             :label="field.label"
                             :name="`action-${index}-${key}`"
-                            :model-value="String(action.config[key] ?? '')"
+                            :model-value="Array.isArray(action.config[key]) ? (action.config[key] as unknown[]).join(', ') : String(action.config[key] ?? '')"
                             :options="fieldOptions(field)"
+                            :empty-label="field.options ? 'Seleccione una opción' : undefined"
+                            :hint="field.type === 'array' ? 'Ingrese IDs separados por coma (ej. 1, 2).' : undefined"
                             :disabled="editing !== null && editing.active"
                             @update:model-value="action.config[key] = $event"
                         />

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { a05 } from '@/services/a05';
@@ -40,6 +40,22 @@ const abierto = ref(false);
 const cargando = ref(false);
 const notifications = ref<AppNotification[]>([]);
 const unread = ref(0);
+const container = useTemplateRef<HTMLDivElement>('container');
+
+function onDocumentPointerDown(event: PointerEvent): void {
+    const target = event.target as Node | null;
+
+    if (abierto.value && target !== null && !container.value?.contains(target)) {
+        abierto.value = false;
+    }
+}
+
+function onDocumentKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape' && abierto.value) {
+        event.stopPropagation();
+        abierto.value = false;
+    }
+}
 
 /** Badge only: cheap, and safe to run on every page and on focus. */
 async function cargarContador(): Promise<void> {
@@ -121,13 +137,13 @@ async function marcarTodas(): Promise<void> {
 }
 
 async function abrir(notification: AppNotification): Promise<void> {
+    abierto.value = false;
+
     // Si es un recordatorio de tarea, navegar a /operacion/tareas/:id usando task_id
     if (notification.data.task_id !== null && typeof notification.data.task_id === 'number') {
         await router.push({ name: 'operacion.tareas.detalle', params: { id: notification.data.task_id } });
     } else {
         const destino = notification.data.route;
-
-        abierto.value = false;
 
         if (typeof destino === 'string' && destino !== '') {
             await router.push(destino);
@@ -190,19 +206,21 @@ function onNotificationState(payload: unknown): void {
     }
 }
 
-let realtimeSubscribed = false;
+let realtimeChannelName: string | null = null;
 
 async function subscribeRealtime(): Promise<void> {
     const userId = auth.user?.id;
 
-    if (userId === undefined || realtimeSubscribed) {
+    if (userId === undefined || realtimeChannelName !== null) {
         return;
     }
+
+    const channel = `App.Models.User.${userId}`;
 
     try {
         await realtime.initialize();
 
-        realtime.joinPrivateChannel(`App.Models.User.${userId}`, {
+        realtime.joinPrivateChannel(channel, {
             // Laravel Echo prefixes a name without a leading dot with the
             // configured namespace (`App.Events`), while `broadcastAs()` sends
             // the bare name. Without the dot the bell listened to
@@ -210,12 +228,35 @@ async function subscribeRealtime(): Promise<void> {
             '.notification.state': onNotificationState,
         });
 
-        realtimeSubscribed = true;
+        realtimeChannelName = channel;
     } catch {
         // Realtime is an enhancement. The count is still correct on mount and
         // on focus, and the screen must not fail because a socket did not open.
     }
 }
+
+// Mirror unread count onto the installed PWA icon badge when supported
+// (Chrome, Edge, Safari 16.4+, Android/Desktop installed PWAs).
+function syncAppBadge(count: number): void {
+    if (typeof navigator === 'undefined') {
+        return;
+    }
+
+    const nav = navigator as Navigator & {
+        setAppBadge?: (contents?: number) => Promise<void>;
+        clearAppBadge?: () => Promise<void>;
+    };
+
+    if (count > 0 && typeof nav.setAppBadge === 'function') {
+        void nav.setAppBadge(count).catch(() => undefined);
+    } else if (count === 0 && typeof nav.clearAppBadge === 'function') {
+        void nav.clearAppBadge().catch(() => undefined);
+    }
+}
+
+watch(unread, (count) => {
+    syncAppBadge(count);
+});
 
 // A reconnect can have missed broadcasts. The badge is re-read once when the
 // connection comes back; there is no polling interval behind this.
@@ -232,12 +273,21 @@ onMounted(() => {
     void cargarContador();
     void subscribeRealtime();
     document.addEventListener('visibilitychange', onVisible);
+    document.addEventListener('pointerdown', onDocumentPointerDown);
+    document.addEventListener('keydown', onDocumentKeydown);
     window.addEventListener('focus', cargarContador);
 });
 
 onBeforeUnmount(() => {
     document.removeEventListener('visibilitychange', onVisible);
+    document.removeEventListener('pointerdown', onDocumentPointerDown);
+    document.removeEventListener('keydown', onDocumentKeydown);
     window.removeEventListener('focus', cargarContador);
+
+    if (realtimeChannelName !== null) {
+        realtime.leaveChannel(realtimeChannelName);
+        realtimeChannelName = null;
+    }
 
     if (refreshTimer !== null) {
         clearTimeout(refreshTimer);
@@ -247,7 +297,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="position-relative">
+    <div ref="container" class="cdh-notifications position-relative">
         <button
             type="button"
             class="cdh-icon-btn"
@@ -269,8 +319,7 @@ onBeforeUnmount(() => {
 
         <div
             v-if="abierto"
-            class="dropdown-menu dropdown-menu-end show position-absolute mt-2 p-0"
-            style="width: 22rem; max-width: 90vw"
+            class="cdh-notifications__panel dropdown-menu dropdown-menu-end show position-absolute mt-2 p-0"
             role="menu"
             data-testid="notifications-panel"
         >

@@ -45,6 +45,11 @@ class SupportConversationAssigned implements AuditableEvent, ShouldBroadcast, Su
         ];
     }
 
+    public function broadcastAs(): string
+    {
+        return 'conversation.assigned';
+    }
+
     public function broadcastWith(): array
     {
         return [

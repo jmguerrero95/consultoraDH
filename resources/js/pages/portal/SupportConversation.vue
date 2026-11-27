@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router';
 import AppAlert from '@/components/ui/AppAlert.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import { api } from '@/services/api';
+import { usePushNotifications } from '@/composables/usePushNotifications';
 import { useRealtime } from '@/composables/useRealtime';
 
 /**
@@ -56,6 +57,7 @@ interface Attachment {
 const route = useRoute();
 const router = useRouter();
 const realtime = useRealtime();
+const push = usePushNotifications();
 
 const conversation = ref<Conversation | null>(null);
 const messages = ref<Message[]>([]);
@@ -290,6 +292,7 @@ async function loadConversation(): Promise<void> {
     conversation.value = response;
     messages.value = orderMessages(response.messages ?? []);
     await markRead();
+    void push.closeNotificationsByTag(`support-conv-${id}`);
     await nextTick();
     scrollToBottom();
   } catch (e) {
@@ -510,10 +513,9 @@ async function createConversation(): Promise<void> {
 
 let cleanupRealtime: (() => void) | null = null;
 
-onMounted(() => {
-  void loadConversation();
-
-  const id = conversationId.value;
+function bindRealtime(id: number | null): void {
+  cleanupRealtime?.();
+  cleanupRealtime = null;
 
   // No id means no conversation, so no channel — subscribing would ask the server to
   // authorise `support.conversation.NaN`.
@@ -521,15 +523,37 @@ onMounted(() => {
     return;
   }
 
+  const updateFromEvent = (data: { conversation?: Conversation }): void => {
+    if (conversation.value && data?.conversation) {
+      conversation.value = { ...conversation.value, ...data.conversation };
+    }
+  };
+
   cleanupRealtime = realtime.subscribeToConversation<Message, Conversation>(id, {
     onMessage: (message) => appendIncoming(message),
     onNote: (message) => appendIncoming(message),
-    onConversationUpdate: (data) => {
-      if (conversation.value && data?.conversation) {
-        conversation.value = { ...conversation.value, ...data.conversation };
-      }
-    },
+    onConversationUpdate: updateFromEvent,
+    onResolution: updateFromEvent,
+    onReopen: updateFromEvent,
   });
+}
+
+onMounted(() => {
+  void loadConversation();
+  bindRealtime(conversationId.value);
+});
+
+watch(conversationId, (nextId, prevId) => {
+  if (nextId === prevId) {
+    return;
+  }
+
+  conversation.value = null;
+  messages.value = [];
+  error.value = null;
+  actionError.value = null;
+  void loadConversation();
+  bindRealtime(nextId);
 });
 
 watch(messages, () => {
@@ -573,132 +597,129 @@ onUnmounted(() => {
     </div>
 
     <template v-else>
-      <div class="conversation-header border-bottom px-3 py-3 bg-white">
-        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
-          <div>
-            <h2 class="h5 mb-1">{{ conversation?.subject || 'Conversación' }}</h2>
-            <div class="d-flex align-items-center gap-2 flex-wrap">
-              <span class="badge bg-secondary text-white">
-                {{ statusLabel(conversation?.status) }}
-              </span>
-              <span class="badge bg-light text-dark border">
-                {{ priorityLabel(conversation?.priority) }}
-              </span>
-              <span v-if="conversation?.queue?.name" class="badge bg-light text-dark border">
-                {{ conversation.queue.name }}
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="flex-grow-1 overflow-auto messages-container p-3">
-        <div v-if="loading" class="text-center py-5">
-          <div class="spinner-border text-primary" role="status">
-            <span class="visually-hidden">Cargando…</span>
-          </div>
-        </div>
-
-        <div v-else-if="error" class="p-3">
-          <AppAlert variant="danger" :message="error" />
-          <AppButton class="mt-3" variant="secondary" @click="loadConversation">Reintentar</AppButton>
-        </div>
-
-        <div v-else>
-          <div v-if="messages.length === 0" class="text-center text-muted py-5">
-            <i class="bi bi-chat display-4" aria-hidden="true" />
-            <p class="mt-3">Aún no hay mensajes en esta conversación.</p>
-          </div>
-
-          <template v-else>
-          <div
-            v-for="msg in messages"
-            :key="msg.id"
-            class="message-item mb-3 p-3 rounded"
-            :class="[
-              isStaffMessage(msg) ? 'bg-white' : 'bg-light',
-              isInternalNote(msg) ? 'border-start border-3 border-warning' : '',
-            ]"
-            style="max-width: 85%;"
-          >
-            <div class="d-flex justify-content-between align-items-start mb-1">
-              <div>
-                <span v-if="isInternalNote(msg)" class="badge bg-warning text-dark me-2">
-                  <i class="bi bi-lock me-1" aria-hidden="true" /> Nota interna
+      <div class="portal-chat-shell">
+        <div class="conversation-header border-bottom px-3 py-3 bg-white">
+          <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div>
+              <h1 class="h5 mb-1">{{ conversation?.subject || 'Conversación' }}</h1>
+              <div class="d-flex align-items-center gap-2 flex-wrap">
+                <span class="cdh-badge cdh-badge--info">
+                  {{ statusLabel(conversation?.status) }}
                 </span>
-                <strong>{{ authorName(msg) }}</strong>
-                <span class="badge bg-light text-dark border ms-2">{{ authorRole(msg) }}</span>
-                <span class="text-muted ms-2 small">{{ formatRelativeTime(msg.created_at) }}</span>
-                <span v-if="msg.channel === 'email'" class="badge bg-info text-white ms-2">Correo</span>
+                <span class="cdh-badge cdh-badge--neutral">
+                  {{ priorityLabel(conversation?.priority) }}
+                </span>
+                <span v-if="conversation?.queue?.name" class="cdh-badge cdh-badge--neutral">
+                  {{ conversation.queue.name }}
+                </span>
               </div>
             </div>
 
-            <div class="message-content">
-              <p v-if="msg.body_text" class="mb-2" style="white-space: pre-wrap;">{{ msg.body_text }}</p>
+            <AppButton variant="secondary" size="sm" icon="bi-arrow-left" :to="{ name: 'portal.support' }">
+              Volver a soporte
+            </AppButton>
+          </div>
+        </div>
 
-              <div v-if="msg.attachments && msg.attachments.length > 0" class="d-flex flex-wrap gap-2 mt-2">
-                <div v-for="att in msg.attachments" :key="att.id" class="attachment-item">
-                  <div class="d-flex align-items-center p-2 border rounded bg-white" style="min-width: 200px; max-width: 320px;">
-                    <i
-                      class="bi me-2"
-                      :class="ATTACHMENT_ICONS[attachmentKind(att)]"
-                      style="font-size: 1.2rem;"
-                      aria-hidden="true"
-                    />
-                    <div class="flex-grow-1 overflow-hidden">
-                      <div class="fw-medium small text-truncate">{{ att.original_name }}</div>
-                      <div class="text-muted small">{{ formatBytes(att.size_bytes) }}</div>
-                    </div>
-                    <div class="d-flex gap-1">
-                      <button
-                        v-if="attachmentKind(att) === 'audio'"
-                        type="button"
-                        class="btn btn-sm btn-outline-primary"
-                        :aria-label="`Reproducir ${att.original_name}`"
-                        @click="playAudio(att)"
-                      >
-                        <i class="bi bi-play-fill" aria-hidden="true" />
-                      </button>
-                      <a
-                        class="btn btn-sm btn-outline-secondary"
-                        :href="attachmentUrl(att)"
-                        :download="att.original_name"
-                        :aria-label="`Descargar ${att.original_name}`"
-                      >
-                        <i class="bi bi-download" aria-hidden="true" />
-                      </a>
+        <div class="flex-grow-1 overflow-auto messages-container p-3">
+          <div v-if="loading" class="text-center py-5">
+            <div class="spinner-border text-primary" role="status">
+              <span class="visually-hidden">Cargando…</span>
+            </div>
+          </div>
+
+          <div v-else-if="error" class="p-3">
+            <AppAlert variant="danger" :message="error" />
+            <AppButton class="mt-3" variant="secondary" @click="loadConversation">Reintentar</AppButton>
+          </div>
+
+          <div v-else>
+            <div v-if="messages.length === 0" class="text-center text-muted py-5">
+              <i class="bi bi-chat display-4" aria-hidden="true" />
+              <p class="mt-3">Aún no hay mensajes en esta conversación.</p>
+            </div>
+
+            <template v-else>
+            <div
+              v-for="msg in messages.filter((m) => !isInternalNote(m))"
+              :key="msg.id"
+              class="message-item mb-3 p-3"
+              :class="isStaffMessage(msg) ? 'portal-bubble--staff me-auto' : 'portal-bubble--client ms-auto'"
+            >
+              <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                <strong>{{ authorName(msg) }}</strong>
+                <span class="cdh-badge cdh-badge--neutral">{{ authorRole(msg) }}</span>
+                <span class="text-muted small">{{ formatRelativeTime(msg.created_at) }}</span>
+                <span v-if="msg.channel === 'email'" class="cdh-badge cdh-badge--info">Correo</span>
+              </div>
+
+              <div class="message-content">
+                <p v-if="msg.body_text" class="mb-2" style="white-space: pre-wrap; overflow-wrap: anywhere;">{{ msg.body_text }}</p>
+
+                <div v-if="msg.attachments && msg.attachments.length > 0" class="d-flex flex-column gap-2 mt-2">
+                  <div v-for="att in msg.attachments" :key="att.id" class="attachment-item">
+                    <div class="d-flex align-items-center gap-2 p-2 border rounded bg-white">
+                      <i
+                        class="bi"
+                        :class="ATTACHMENT_ICONS[attachmentKind(att)]"
+                        style="font-size: 1.2rem;"
+                        aria-hidden="true"
+                      />
+                      <div class="flex-grow-1 overflow-hidden">
+                        <div class="fw-medium small text-truncate">{{ att.original_name }}</div>
+                        <div class="text-muted small">{{ formatBytes(att.size_bytes) }}</div>
+                      </div>
+                      <div class="d-flex gap-1 flex-shrink-0">
+                        <button
+                          v-if="attachmentKind(att) === 'audio'"
+                          type="button"
+                          class="cdh-btn cdh-btn--secondary cdh-btn--sm btn btn-sm"
+                          :aria-label="`Reproducir ${att.original_name}`"
+                          @click="playAudio(att)"
+                        >
+                          <i class="bi bi-play-fill" aria-hidden="true" />
+                        </button>
+                        <a
+                          class="cdh-btn cdh-btn--secondary cdh-btn--sm btn btn-sm"
+                          :href="attachmentUrl(att)"
+                          :download="att.original_name"
+                          :aria-label="`Descargar ${att.original_name}`"
+                        >
+                          <i class="bi bi-download" aria-hidden="true" />
+                        </a>
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
             </div>
+            </template>
           </div>
-          </template>
         </div>
-      </div>
 
-      <div class="border-top p-3 bg-white">
-        <AppAlert v-if="actionError" variant="danger" :message="actionError" class="mb-2" />
+        <div v-if="conversation?.status !== 'closed'" class="border-top p-3 bg-white">
+          <AppAlert v-if="actionError" variant="danger" :message="actionError" class="mb-2" />
 
-        <div class="d-flex gap-2">
-          <AppButton
-            v-if="!isRecording"
-            variant="secondary"
-            size="sm"
-            icon="bi-mic"
-            :disabled="uploadingAttachment"
-            @click="startRecording"
-          >
-            Audio
-          </AppButton>
-          <template v-else>
-            <AppButton variant="danger" size="sm" icon="bi-stop-circle" @click="stopRecording">
-              Detener ({{ formatDuration(audioDuration) }})
+          <div class="d-flex flex-wrap gap-2 mb-2">
+            <AppButton
+              v-if="!isRecording"
+              variant="secondary"
+              size="sm"
+              icon="bi-mic"
+              :disabled="uploadingAttachment"
+              @click="startRecording"
+            >
+              Grabar audio
             </AppButton>
-            <AppButton variant="ghost" size="sm" @click="cancelRecording">Descartar</AppButton>
-          </template>
+            <template v-else>
+              <AppButton variant="danger" size="sm" icon="bi-stop-circle" @click="stopRecording">
+                Detener ({{ formatDuration(audioDuration) }})
+              </AppButton>
+              <AppButton variant="ghost" size="sm" @click="cancelRecording">Descartar</AppButton>
+            </template>
+          </div>
 
-          <div class="input-group flex-grow-1">
+          <div class="input-group">
             <input
               ref="fileInput"
               type="file"
@@ -721,8 +742,8 @@ onUnmounted(() => {
             <input
               v-model="replyText"
               type="text"
-              class="form-control flex-grow-1"
-              placeholder="Escribe un mensaje…"
+              class="form-control"
+              placeholder="Escriba un mensaje…"
               @keydown.enter.exact.prevent="sendMessage"
             />
             <AppButton :loading="sending" :disabled="!replyText.trim()" @click="sendMessage">
@@ -730,40 +751,61 @@ onUnmounted(() => {
             </AppButton>
           </div>
         </div>
+        <div v-else class="border-top p-3 bg-light text-center small text-muted">
+          Esta conversación está cerrada. Si necesita ayuda adicional, puede iniciar una nueva conversación.
+        </div>
       </div>
     </template>
   </div>
 </template>
 
 <style scoped>
+.portal-chat-shell {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 11.5rem);
+  min-height: 24rem;
+  background: var(--cdh-surface);
+  border: 1px solid var(--cdh-border);
+  border-radius: var(--cdh-radius-lg);
+  overflow: hidden;
+  box-shadow: var(--cdh-shadow-xs);
+}
+
 .messages-container {
+  background: var(--cdh-background);
   scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
 }
 
 .message-item {
-  transition: background-color 0.2s;
+  max-width: 82%;
+  border-radius: var(--cdh-radius-lg);
+  border: 1px solid var(--cdh-border);
+  box-shadow: var(--cdh-shadow-xs);
 }
 
-.attachment-item {
-  transition: all 0.2s ease;
+.portal-bubble--staff {
+  background: var(--cdh-surface);
 }
 
-.attachment-item:hover {
-  background-color: #f8f9fa;
+.portal-bubble--client {
+  background: var(--cdh-primary-subtle);
+  border-color: var(--cdh-primary-border);
 }
 
 .input-group .form-control:focus {
   z-index: 3;
 }
 
-.message-item .btn-sm {
-  padding: 0.125rem 0.5rem;
-  font-size: 0.75rem;
-}
+@media (max-width: 767.98px) {
+  .portal-chat-shell {
+    height: calc(100dvh - 12rem);
+    min-height: 22rem;
+  }
 
-@media (max-width: 768px) {
   .message-item {
-    max-width: 100% !important;
+    max-width: 96%;
   }
 }
 </style>

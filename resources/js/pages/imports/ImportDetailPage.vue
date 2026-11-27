@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import AppAlert from '@/components/ui/AppAlert.vue';
@@ -733,6 +733,17 @@ watch(tab, (value) => {
 watch(detail, schedulePoll);
 
 onMounted(load);
+watch(importId, () => {
+    detail.value = null;
+    void load();
+});
+onBeforeUnmount(() => {
+    if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+    }
+    window.clearTimeout(codeSearchTimer);
+});
 
 /**
  * Where the import sits in the stepper.

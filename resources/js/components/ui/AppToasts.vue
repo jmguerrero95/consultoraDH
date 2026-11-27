@@ -18,6 +18,7 @@ const toasts = useToastStore();
                 :key="toast.id"
                 class="cdh-toast"
                 :class="`cdh-toast--${toast.variant}`"
+                :role="toast.variant === 'danger' ? 'alert' : 'status'"
             >
                 <i
                     class="bi mt-1"

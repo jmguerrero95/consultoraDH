@@ -6,8 +6,10 @@ namespace App\Services\Telegram;
 
 use App\Domain\Audit\AuditAction;
 use App\Domain\Audit\AuditRecorder;
+use App\Models\AiArtifact;
 use App\Models\ClientDocument;
 use App\Models\User;
+use App\Services\Integrations\IntegrationConfig;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -35,7 +37,10 @@ final class TelegramDocumentDeliveryService
     /** Telegram's documented bot upload limit. */
     private const MAX_BYTES = 50 * 1024 * 1024;
 
-    public function __construct(private readonly AuditRecorder $audit) {}
+    public function __construct(
+        private readonly AuditRecorder $audit,
+        private readonly IntegrationConfig $integrations,
+    ) {}
 
     /**
      * @param  callable|null  $beforeExternalEffect  invoked once, after every
@@ -60,7 +65,7 @@ final class TelegramDocumentDeliveryService
             return new TelegramQueryResult('⛔ Ese documento está archivado y no se puede entregar.');
         }
 
-        $token = config('services.telegram.bot_token');
+        $token = $this->integrations->telegramBotToken();
 
         if (! is_string($token) || $token === '') {
             return new TelegramQueryResult('⚠️ No hay un token de Telegram configurado para entregar el documento.');
@@ -159,6 +164,90 @@ final class TelegramDocumentDeliveryService
             "📎 Documento entregado: {$document->title}\n"
             .'Archivo: '.$filename,
         );
+    }
+
+    /**
+     * Deliver a private AI-generated artifact (PDF/XLSX/DOCX) owned by the bound
+     * staff user directly to their Telegram chat.
+     */
+    public function deliverArtifact(
+        string $chatId,
+        User $user,
+        AiArtifact $artifact,
+        ?callable $beforeExternalEffect = null,
+    ): bool {
+        if ($user->account_type !== 'staff' || ! $artifact->isAccessibleBy($user) || $artifact->isExpired()) {
+            return false;
+        }
+
+        $token = $this->integrations->telegramBotToken();
+
+        if (! is_string($token) || $token === '') {
+            return false;
+        }
+
+        $disk = Storage::disk('local');
+        $path = (string) $artifact->storage_path;
+
+        if ($path === '' || ! $disk->exists($path)) {
+            return false;
+        }
+
+        try {
+            $size = (int) $disk->size($path);
+
+            if ($size <= 0 || $size > self::MAX_BYTES) {
+                return false;
+            }
+
+            $stream = $disk->readStream($path);
+
+            if (! is_resource($stream)) {
+                return false;
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Telegram AI artifact could not be read', [
+                'artifact_id' => $artifact->id,
+                'error_class' => $e::class,
+            ]);
+
+            return false;
+        }
+
+        $filename = basename((string) $artifact->display_filename);
+        $filename = trim(preg_replace('/[\x00-\x1F\x7F\/\\\\]+/u', '', $filename) ?? $filename);
+
+        if ($filename === '') {
+            $filename = 'archivo-ia-'.$artifact->id;
+        }
+
+        try {
+            if ($beforeExternalEffect !== null) {
+                $beforeExternalEffect();
+            }
+
+            $response = Http::timeout(60)
+                ->attach('document', $stream, $filename, [
+                    'Content-Type' => $artifact->mime_type ?: 'application/octet-stream',
+                ])
+                ->post("https://api.telegram.org/bot{$token}/sendDocument", [
+                    'chat_id' => $chatId,
+                    'caption' => '📎 '.mb_substr($filename, 0, 180),
+                ]);
+
+            return $response->successful();
+        } catch (\Throwable $e) {
+            Log::warning('Telegram AI artifact sendDocument failed', [
+                'artifact_id' => $artifact->id,
+                'error_class' => $e::class,
+            ]);
+
+            return false;
+        } finally {
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+        }
     }
 
     private function filename(ClientDocument $document): string
