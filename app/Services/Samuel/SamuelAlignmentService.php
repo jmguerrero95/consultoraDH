@@ -383,11 +383,13 @@ final class SamuelAlignmentService
 
                 $client = $localByDigits[$docDigits];
                 $idemKey = 'samuel:rcpt:'.$detailId;
+                $rpenId = trim((string) ($row['rpen_id'] ?? ''));
+                $consec = trim((string) ($row['rpen_consecutivo_recibo'] ?? $detailId));
                 $estado = strtoupper(trim((string) ($row['rpen_estado_nombre'] ?? 'ACTIVO')));
 
-                // Handle voided receipts idempotently
+                // Handle voided receipts idempotently (matches both synced and live-emitted DH receipts!)
                 if ($estado !== 'ACTIVO') {
-                    $existingPayment = Payment::query()->where('idempotency_key', $idemKey)->first();
+                    $existingPayment = $this->findLocalPaymentForSamuelRow($client, $idemKey, $detailId, $rpenId, $consec);
                     if ($existingPayment !== null && ! $existingPayment->isVoided()) {
                         $existingPayment->update([
                             'voided_at' => $now,
@@ -419,6 +421,8 @@ final class SamuelAlignmentService
                 DB::transaction(function () use (
                     $row,
                     $detailId,
+                    $rpenId,
+                    $consec,
                     $idemKey,
                     $client,
                     $period,
@@ -457,33 +461,7 @@ final class SamuelAlignmentService
                     }
 
                     // 2. Create or reuse idempotent Payment (matches both synced and live-emitted DH receipts!)
-                    $rpenId = trim((string) ($row['rpen_id'] ?? ''));
-                    $consec = trim((string) ($row['rpen_consecutivo_recibo'] ?? $detailId));
-                    $payment = Payment::query()->where('idempotency_key', $idemKey)->first();
-
-                    if ($payment === null && $consec !== '') {
-                        $payment = Payment::query()
-                            ->where('client_id', $client->id)
-                            ->where('reference', 'SAMUEL-RC-'.$consec)
-                            ->first();
-                    }
-
-                    if ($payment === null) {
-                        $candidateIds = array_values(array_filter(array_unique([$detailId, $rpenId, $consec])));
-                        $mappedPaymentId = SamuelEntityMapping::query()
-                            ->where('local_type', 'payment')
-                            ->where('samuel_entity', 'recibo')
-                            ->where(function ($q) use ($candidateIds, $consec): void {
-                                $q->whereIn('samuel_id', $candidateIds);
-                                if ($consec !== '') {
-                                    $q->orWhere('samuel_code', $consec);
-                                }
-                            })
-                            ->value('local_id');
-                        if ($mappedPaymentId !== null) {
-                            $payment = Payment::query()->find((int) $mappedPaymentId);
-                        }
-                    }
+                    $payment = $this->findLocalPaymentForSamuelRow($client, $idemKey, $detailId, $rpenId, $consec);
 
                     if ($payment === null) {
                         $receivedOn = $this->parseDate($row['rpen_fechahora_recibo'] ?? null) ?? $now->format('Y-m-d');
@@ -1035,6 +1013,43 @@ final class SamuelAlignmentService
             ->pluck('local_id', 'samuel_id')
             ->map(static fn ($id): int => (int) $id)
             ->all();
+    }
+
+    private function findLocalPaymentForSamuelRow(
+        Client $client,
+        string $idemKey,
+        string $detailId,
+        string $rpenId,
+        string $consec,
+    ): ?Payment {
+        $payment = Payment::query()->where('idempotency_key', $idemKey)->first();
+
+        if ($payment === null && $consec !== '') {
+            $payment = Payment::query()
+                ->where('client_id', $client->id)
+                ->where('reference', 'SAMUEL-RC-'.$consec)
+                ->first();
+        }
+
+        if ($payment === null) {
+            $candidateIds = array_values(array_filter(array_unique([$detailId, $rpenId, $consec])));
+            $mappedPaymentId = SamuelEntityMapping::query()
+                ->where('local_type', 'payment')
+                ->where('samuel_entity', 'recibo')
+                ->where(function ($q) use ($candidateIds, $consec): void {
+                    $q->whereIn('samuel_id', $candidateIds);
+                    if ($consec !== '') {
+                        $q->orWhere('samuel_code', $consec);
+                    }
+                })
+                ->value('local_id');
+
+            if ($mappedPaymentId !== null) {
+                $payment = Payment::query()->find((int) $mappedPaymentId);
+            }
+        }
+
+        return $payment;
     }
 
     private function mapSamuelPaymentMethod(mixed $formaPagoId): PaymentMethod

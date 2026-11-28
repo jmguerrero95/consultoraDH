@@ -989,4 +989,24 @@ test('Union bidirectional sync: live receipts/voids update DH ledger without dup
         ->assertOk();
 
     expect($sheet->fresh()->status)->toBe(ContributionSheetStatus::Paid);
+
+    // 3. Re-importing an existing client with blank fields from Samuel MUST NOT wipe out locally filled PILA fields
+    $imported->pilaProfile()->update(['pila_cotizante_type' => '03', 'notes' => 'Nota local valiosa']);
+    $this->actingAs($admin)
+        ->postJson('/api/samuel/clients/import', [
+            'summary' => [
+                'samuel_afda_id' => '70001',
+                'status' => 'AFILIADO',
+                'document_type_id' => '3',
+                'document_number' => '1055667788',
+                'first_name' => 'SOFIA',
+                'first_last_name' => 'ROJAS',
+                'pila_cotizante_type' => '',
+                'notes' => '',
+            ],
+        ])
+        ->assertCreated();
+
+    expect($imported->fresh()->pilaProfile?->pila_cotizante_type)->toBe('03')
+        ->and($imported->fresh()->pilaProfile?->notes)->toBe('Nota local valiosa');
 });

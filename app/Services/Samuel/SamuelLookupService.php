@@ -295,41 +295,53 @@ final class SamuelLookupService
                 }
             }
 
-            ClientPilaProfile::query()->updateOrCreate(
-                ['client_id' => $client->id],
-                [
-                    'first_name' => SamuelPayloadSanitizer::sanitizeName((string) ($samuelSummary['first_name'] ?? '')) ?: null,
-                    'second_name' => SamuelPayloadSanitizer::sanitizeName((string) ($samuelSummary['second_name'] ?? '')) ?: null,
-                    'first_last_name' => SamuelPayloadSanitizer::sanitizeName((string) ($samuelSummary['first_last_name'] ?? '')) ?: null,
-                    'second_last_name' => SamuelPayloadSanitizer::sanitizeName((string) ($samuelSummary['second_last_name'] ?? '')) ?: null,
-                    'birth_date' => $this->parseDate($samuelSummary['birth_date'] ?? null),
-                    'document_expedition_date' => $this->parseDate($samuelSummary['document_expedition_date'] ?? null),
-                    'sex_code' => $this->nullableString($samuelSummary['sex_code'] ?? null),
-                    'neighborhood' => $this->nullableString($samuelSummary['neighborhood'] ?? null),
-                    'landline_phone' => $this->nullableDigits($samuelSummary['landline_phone'] ?? null),
-                    'department_code' => $this->nullableString($samuelSummary['department_code'] ?? null),
-                    'city_code' => $this->nullableString($samuelSummary['city_code'] ?? null),
-                    'pila_cotizante_type' => $this->nullableString($samuelSummary['pila_cotizante_type'] ?? null),
-                    'pila_subtipo_cotizante' => $this->nullableString($samuelSummary['pila_subtipo_cotizante'] ?? null),
-                    'ibc_cop' => $this->nullableInt($samuelSummary['ibc_cop'] ?? null),
-                    'admin_fee_cop' => $this->nullableInt($samuelSummary['admin_fee_cop'] ?? null),
-                    'billing_period_type' => $this->nullableString($samuelSummary['billing_period_type'] ?? null),
-                    'samuel_plan_id' => $this->nullableInt($samuelSummary['samuel_plan_id'] ?? null),
-                    'samuel_planilla_company_id' => $this->nullableInt($samuelSummary['samuel_planilla_company_id'] ?? null),
-                    'samuel_client_tercero_id' => $this->nullableInt($samuelSummary['samuel_client_tercero_id'] ?? null),
-                    'samuel_advisor_tercero_id' => $this->nullableInt($samuelSummary['samuel_advisor_tercero_id'] ?? null),
-                    'arl_risk_class' => $this->nullableInt($samuelSummary['arl_risk_class'] ?? null),
-                    'job_title' => $this->nullableString($samuelSummary['job_title'] ?? null),
-                    'eps_enabled' => isset($samuelSummary['eps_enabled']) ? (bool) $samuelSummary['eps_enabled'] : true,
-                    'afp_enabled' => isset($samuelSummary['afp_enabled']) ? (bool) $samuelSummary['afp_enabled'] : true,
-                    'ccf_enabled' => isset($samuelSummary['ccf_enabled']) ? (bool) $samuelSummary['ccf_enabled'] : true,
-                    'emergency_contact_name' => $this->nullableString($samuelSummary['emergency_contact_name'] ?? null),
-                    'emergency_contact_phone' => $this->nullableDigits($samuelSummary['emergency_contact_phone'] ?? null),
-                    'emergency_contact_cell' => $this->nullableDigits($samuelSummary['emergency_contact_cell'] ?? null),
-                    'notes' => $this->nullableString(SamuelPayloadSanitizer::truncateObservation((string) ($samuelSummary['notes'] ?? ''))),
-                    'updated_by' => $actor->id,
-                ],
-            );
+            $profileData = [
+                'first_name' => SamuelPayloadSanitizer::sanitizeName((string) ($samuelSummary['first_name'] ?? '')) ?: null,
+                'second_name' => SamuelPayloadSanitizer::sanitizeName((string) ($samuelSummary['second_name'] ?? '')) ?: null,
+                'first_last_name' => SamuelPayloadSanitizer::sanitizeName((string) ($samuelSummary['first_last_name'] ?? '')) ?: null,
+                'second_last_name' => SamuelPayloadSanitizer::sanitizeName((string) ($samuelSummary['second_last_name'] ?? '')) ?: null,
+                'birth_date' => $this->parseDate($samuelSummary['birth_date'] ?? null),
+                'document_expedition_date' => $this->parseDate($samuelSummary['document_expedition_date'] ?? null),
+                'sex_code' => $this->nullableString($samuelSummary['sex_code'] ?? null),
+                'neighborhood' => $this->nullableString($samuelSummary['neighborhood'] ?? null),
+                'landline_phone' => $this->nullableDigits($samuelSummary['landline_phone'] ?? null),
+                'department_code' => $this->nullableString($samuelSummary['department_code'] ?? null),
+                'city_code' => $this->nullableString($samuelSummary['city_code'] ?? null),
+                'pila_cotizante_type' => $this->nullableString($samuelSummary['pila_cotizante_type'] ?? null),
+                'pila_subtipo_cotizante' => $this->nullableString($samuelSummary['pila_subtipo_cotizante'] ?? null),
+                'ibc_cop' => $this->nullableInt($samuelSummary['ibc_cop'] ?? null),
+                'admin_fee_cop' => $this->nullableInt($samuelSummary['admin_fee_cop'] ?? null),
+                'billing_period_type' => $this->nullableString($samuelSummary['billing_period_type'] ?? null),
+                'samuel_plan_id' => $this->nullableInt($samuelSummary['samuel_plan_id'] ?? null),
+                'samuel_planilla_company_id' => $this->nullableInt($samuelSummary['samuel_planilla_company_id'] ?? null),
+                'samuel_client_tercero_id' => $this->nullableInt($samuelSummary['samuel_client_tercero_id'] ?? null),
+                'samuel_advisor_tercero_id' => $this->nullableInt($samuelSummary['samuel_advisor_tercero_id'] ?? null),
+                'arl_risk_class' => $this->nullableInt($samuelSummary['arl_risk_class'] ?? null),
+                'job_title' => $this->nullableString($samuelSummary['job_title'] ?? null),
+                'eps_enabled' => isset($samuelSummary['eps_enabled']) ? (bool) $samuelSummary['eps_enabled'] : null,
+                'afp_enabled' => isset($samuelSummary['afp_enabled']) ? (bool) $samuelSummary['afp_enabled'] : null,
+                'ccf_enabled' => isset($samuelSummary['ccf_enabled']) ? (bool) $samuelSummary['ccf_enabled'] : null,
+                'emergency_contact_name' => $this->nullableString($samuelSummary['emergency_contact_name'] ?? null),
+                'emergency_contact_phone' => $this->nullableDigits($samuelSummary['emergency_contact_phone'] ?? null),
+                'emergency_contact_cell' => $this->nullableDigits($samuelSummary['emergency_contact_cell'] ?? null),
+                'notes' => $this->nullableString(SamuelPayloadSanitizer::truncateObservation((string) ($samuelSummary['notes'] ?? ''))),
+            ];
+
+            // Never wipe out existing non-null local PILA fields when Samuel has blank/null values
+            $nonNullProfileData = array_filter($profileData, static fn ($v): bool => $v !== null);
+            $nonNullProfileData['updated_by'] = $actor->id;
+
+            $existingProfile = ClientPilaProfile::query()->where('client_id', $client->id)->first();
+            if ($existingProfile === null) {
+                ClientPilaProfile::query()->create(array_merge([
+                    'client_id' => $client->id,
+                    'eps_enabled' => true,
+                    'afp_enabled' => true,
+                    'ccf_enabled' => true,
+                ], $nonNullProfileData));
+            } else {
+                $existingProfile->update($nonNullProfileData);
+            }
 
             $samuelId = trim((string) ($samuelSummary['samuel_afda_id'] ?? ''));
             $samuelStatus = strtoupper(trim((string) ($samuelSummary['status'] ?? 'AFILIADO'))) ?: 'AFILIADO';
