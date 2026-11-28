@@ -102,7 +102,9 @@ export interface SamuelLookupPayload {
         document_slots?: {
             uploaded_count: number;
             total_slots: number;
+            missing_files_count?: number;
             slots: { cc: boolean; eps: boolean; arl: boolean; ccf: boolean; afp: boolean };
+            declared_slots?: { cc: boolean; eps: boolean; arl: boolean; ccf: boolean; afp: boolean };
             preview_urls?: Record<string, string | null>;
             arl_sent: boolean;
         };

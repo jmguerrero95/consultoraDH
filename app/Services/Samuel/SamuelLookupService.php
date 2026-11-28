@@ -66,6 +66,7 @@ final class SamuelLookupService
         $samuelError = null;
         $samuelRecord = null;
         $samuelStatus = null;
+        $samuelAliadaId = null;
         $samuelDocuments = [];
         $samuelReceiptsCount = 0;
         $samuelLatestReceipts = [];
@@ -75,6 +76,7 @@ final class SamuelLookupService
         if ($samuelConnected && $digitsDoc !== '') {
             try {
                 $session = $this->client->authenticate(false, $actor);
+                $samuelAliadaId = $session->aliadaId;
 
                 // Active affiliate
                 $activeResp = $this->client->getOperativo(
@@ -220,7 +222,7 @@ final class SamuelLookupService
                 'status' => $samuelStatus,
                 'summary' => $normalizedSamuel,
                 'documents' => $samuelDocuments,
-                'document_slots' => $this->summarizeDocumentSlots($samuelDocuments, $digitsDoc),
+                'document_slots' => $this->summarizeDocumentSlots($samuelDocuments, $digitsDoc, $samuelAliadaId, $actor),
                 'receipts_count' => $samuelReceiptsCount,
                 'latest_receipts' => $samuelLatestReceipts,
             ] : null,
@@ -588,20 +590,28 @@ final class SamuelLookupService
      *
      * Verified against `ConsultaTodoAfiliado.html` L647-671 & LIVE Samuel: each column holds
      * `'SI'` / `'NO'` (not a filename), and files live under `DocuAfi/{aliada}/{doc}/{PREFIX}{doc}.pdf`.
+     * Because Samuel's database can hold `'SI'` even when the physical PDF is missing (HTTP 404),
+     * we verify physical availability via cached HEAD checks so the UI never displays dead preview buttons.
      *
      * @param  list<array<string, mixed>>  $documentRows
      * @return array{
      *     uploaded_count: int,
      *     total_slots: int,
+     *     missing_files_count: int,
      *     slots: array{cc: bool, eps: bool, arl: bool, ccf: bool, afp: bool},
+     *     declared_slots: array{cc: bool, eps: bool, arl: bool, ccf: bool, afp: bool},
      *     preview_urls: array<string, string|null>,
      *     arl_sent: bool
      * }
      */
-    private function summarizeDocumentSlots(array $documentRows, string $digitsDoc = ''): array
-    {
+    private function summarizeDocumentSlots(
+        array $documentRows,
+        string $digitsDoc = '',
+        ?int $aliadaId = null,
+        ?User $actor = null,
+    ): array {
         $row = $documentRows[0] ?? [];
-        $hasFile = static function (mixed $v): bool {
+        $hasFlag = static function (mixed $v): bool {
             $s = strtoupper(trim((string) ($v ?? '')));
             if ($s === '' || $s === 'NO' || $s === 'N' || $s === 'NULL' || $s === '0' || $s === 'FALSE') {
                 return false;
@@ -610,17 +620,41 @@ final class SamuelLookupService
             return in_array($s, ['SI', 'S', '1', 'TRUE'], true) || str_ends_with($s, '.PDF');
         };
 
-        $slots = [
-            'cc' => $hasFile($row['afda_docu_identificacion'] ?? null),
-            'eps' => $hasFile($row['afda_docu_eps'] ?? null),
-            'arl' => $hasFile($row['afda_docu_arl'] ?? null),
-            'ccf' => $hasFile($row['afda_docu_ccf'] ?? null),
-            'afp' => $hasFile($row['afda_docu_afp'] ?? null),
+        $declared = [
+            'cc' => $hasFlag($row['afda_docu_identificacion'] ?? null),
+            'eps' => $hasFlag($row['afda_docu_eps'] ?? null),
+            'arl' => $hasFlag($row['afda_docu_arl'] ?? null),
+            'ccf' => $hasFlag($row['afda_docu_ccf'] ?? null),
+            'afp' => $hasFlag($row['afda_docu_afp'] ?? null),
         ];
 
+        $effectiveAliada = (int) ($row['afda_id_empresa_aliada'] ?? $aliadaId ?? 0);
+        $prefixMap = ['cc' => 'CC', 'eps' => 'EPS', 'arl' => 'ARL', 'ccf' => 'CCF', 'afp' => 'AFP'];
+
+        $slots = [];
         $previewUrls = [];
-        foreach ($slots as $key => $present) {
-            $previewUrls[$key] = ($present && $digitsDoc !== '')
+        $missingFilesCount = 0;
+
+        foreach ($declared as $key => $isDeclared) {
+            $physicallyPresent = false;
+
+            if ($isDeclared && $digitsDoc !== '' && $effectiveAliada > 0) {
+                $prefix = $prefixMap[$key];
+                $path = sprintf('PrySamuelOperativo/Public/DocuAfi/%d/%s/%s%s.pdf', $effectiveAliada, $digitsDoc, $prefix, $digitsDoc);
+                $physicallyPresent = $this->client->binaryExists($path, $actor);
+
+                if (! $physicallyPresent && $key === 'cc') {
+                    $fallback = sprintf('PrySamuelOperativo/Public/DocuAfi/%d/%s/Docu_%s.pdf', $effectiveAliada, $digitsDoc, $digitsDoc);
+                    $physicallyPresent = $this->client->binaryExists($fallback, $actor);
+                }
+
+                if (! $physicallyPresent) {
+                    $missingFilesCount++;
+                }
+            }
+
+            $slots[$key] = $physicallyPresent;
+            $previewUrls[$key] = ($physicallyPresent && $digitsDoc !== '')
                 ? '/api/samuel/documents/'.rawurlencode($digitsDoc).'/'.$key.'/preview'
                 : null;
         }
@@ -628,7 +662,9 @@ final class SamuelLookupService
         return [
             'uploaded_count' => count(array_filter($slots)),
             'total_slots' => 5,
+            'missing_files_count' => $missingFilesCount,
             'slots' => $slots,
+            'declared_slots' => $declared,
             'preview_urls' => $previewUrls,
             'arl_sent' => in_array(strtoupper(trim((string) ($row['afad_enviado_arl'] ?? ''))), ['SI', 'S', '1', 'TRUE'], true),
         ];

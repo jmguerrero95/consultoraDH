@@ -607,6 +607,8 @@ test('Round 2 forensic contracts: RETIRADO re-entry clears afda_id, PPT uses PT 
                 'afad_enviado_arl' => 'SI',
             ]],
         ]),
+        'samuel.test/Samuel/PrySamuelOperativo/Public/DocuAfi/634/1099887766/CC1099887766.pdf' => Http::response('%PDF-1.4', 200, ['Content-Type' => 'application/pdf']),
+        'samuel.test/Samuel/PrySamuelOperativo/Public/DocuAfi/634/1099887766/EPS1099887766.pdf' => Http::response('%PDF-1.4', 200, ['Content-Type' => 'application/pdf']),
         'samuel.test/Samuel/ApiOperativo/public/index.php/Impresiones/ConsultarAfiliadosPagosXafiliado*' => Http::response(['response' => true, 'result' => []]),
         'samuel.test/Samuel/ApiOperativo/public/index.php/Tramites/ActualizacionCambioEstado' => function (HttpRequest $req) use (&$capturedIncapacityStatusBody) {
             $capturedIncapacityStatusBody = $req->data();
@@ -1107,6 +1109,7 @@ test('UX & Source-of-Truth overhaul: SI/NO document slots, HTTPS PDF preview pro
             200,
             ['Content-Type' => 'application/pdf'],
         ),
+        'samuel.test/Samuel/PrySamuelOperativo/Public/DocuAfi/634/1088776655/ARL1088776655.pdf' => Http::response('', 404),
         'samuel.test/Samuel/PrySamuelOperativo/Public/DocuAfi/634/1088776655/EPS1088776655.pdf' => Http::response('', 404),
         'samuel.test/Samuel/ApiOperativo/public/index.php/Afiliaciones/ConsultarAfiliadosxPlanillaAliadaEstado*' => function (HttpRequest $req) {
             if (($req->data()['estado'] ?? '') === '55') {
@@ -1139,17 +1142,20 @@ test('UX & Source-of-Truth overhaul: SI/NO document slots, HTTPS PDF preview pro
         },
     ]);
 
-    // 1. Lookup strictly interprets SI/NO slots (never counting 'NO' as uploaded) + returns preview_urls
+    // 1. Lookup strictly verifies physical PDF existence (CC exists=true, ARL declared SI but 404=false)
     $this->actingAs($admin)
         ->postJson('/api/samuel/lookup', ['document_number' => '1088776655', 'document_type' => 'CC'])
         ->assertOk()
-        ->assertJsonPath('samuel.document_slots.uploaded_count', 2)
+        ->assertJsonPath('samuel.document_slots.uploaded_count', 1)
+        ->assertJsonPath('samuel.document_slots.missing_files_count', 1)
         ->assertJsonPath('samuel.document_slots.slots.cc', true)
         ->assertJsonPath('samuel.document_slots.slots.eps', false)
-        ->assertJsonPath('samuel.document_slots.slots.arl', true)
+        ->assertJsonPath('samuel.document_slots.slots.arl', false)
+        ->assertJsonPath('samuel.document_slots.declared_slots.arl', true)
         ->assertJsonPath('samuel.document_slots.slots.ccf', false)
         ->assertJsonPath('samuel.document_slots.slots.afp', false)
         ->assertJsonPath('samuel.document_slots.preview_urls.cc', '/api/samuel/documents/1088776655/cc/preview')
+        ->assertJsonPath('samuel.document_slots.preview_urls.arl', null)
         ->assertJsonPath('samuel.document_slots.preview_urls.eps', null);
 
     // 2. Samuel PDF preview proxy returns inline application/pdf (and 404 when missing)

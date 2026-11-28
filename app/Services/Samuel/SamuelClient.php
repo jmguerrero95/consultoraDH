@@ -375,6 +375,27 @@ final class SamuelClient
     }
 
     /**
+     * Lightweight cached HEAD check to verify whether a physical PDF actually exists on Samuel's
+     * HTTP server before advertising it as previewable/downloadable in the UI.
+     */
+    public function binaryExists(string $relativePath, ?User $actor = null): bool
+    {
+        $endpoint = ltrim($relativePath, '/');
+        $cacheKey = 'samuel:pdf_exists:'.sha1($this->baseUrl().$endpoint);
+
+        return (bool) Cache::remember($cacheKey, now()->addMinutes(5), function () use ($endpoint, $actor): bool {
+            try {
+                $session = $this->authenticate(false, $actor);
+                $response = $this->buildPendingRequest($session, 4)->head($this->baseUrl().$endpoint);
+
+                return $response->successful();
+            } catch (\Throwable) {
+                return false;
+            }
+        });
+    }
+
+    /**
      * Verify LIVE connectivity, credentials and allied company configuration
      * in strictly read-only mode.
      *

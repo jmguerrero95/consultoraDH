@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { RouterLink } from 'vue-router';
 
 import SamuelPdfPreviewModal from '@/components/samuel/SamuelPdfPreviewModal.vue';
 import AppAlert from '@/components/ui/AppAlert.vue';
@@ -16,7 +17,9 @@ import { useToastStore } from '@/stores/toast';
 export interface SamuelDocumentSlotsInfo {
     uploaded_count: number;
     total_slots: number;
+    missing_files_count?: number;
     slots: { cc: boolean; eps: boolean; arl: boolean; ccf: boolean; afp: boolean };
+    declared_slots?: { cc: boolean; eps: boolean; arl: boolean; ccf: boolean; afp: boolean };
     preview_urls?: Record<string, string | null>;
     arl_sent: boolean;
 }
@@ -644,6 +647,13 @@ watch(
                     </header>
 
                     <div class="cdh-card__body p-0">
+                        <div
+                            v-if="(documentSlots?.missing_files_count ?? 0) > 0"
+                            class="px-3 py-2 border-bottom bg-warning-subtle text-warning-emphasis small"
+                        >
+                            <i class="bi bi-info-circle me-1" aria-hidden="true" />
+                            Samuel registra {{ documentSlots?.missing_files_count }} soporte(s) marcado(s) como «SI», pero el servidor de Samuel no tiene el archivo PDF físico almacenado. Puedes subir el PDF desde Consultora DH para habilitarlo.
+                        </div>
                         <div class="cdh-table-wrap border-0 rounded-0">
                             <table class="cdh-table">
                                 <thead>
@@ -660,10 +670,22 @@ watch(
                                         </td>
                                         <td data-label="Estado">
                                             <span
-                                                class="cdh-badge"
-                                                :class="documentSlots?.slots[slot.key] ? 'cdh-badge--success' : 'cdh-badge--neutral'"
+                                                v-if="documentSlots?.slots[slot.key]"
+                                                class="cdh-badge cdh-badge--success"
                                             >
-                                                {{ documentSlots?.slots[slot.key] ? 'Cargado' : 'Pendiente' }}
+                                                Cargado
+                                            </span>
+                                            <span
+                                                v-else-if="documentSlots?.declared_slots?.[slot.key]"
+                                                class="cdh-badge cdh-badge--warning"
+                                            >
+                                                Sin archivo en Samuel
+                                            </span>
+                                            <span
+                                                v-else
+                                                class="cdh-badge cdh-badge--neutral"
+                                            >
+                                                Pendiente
                                             </span>
                                         </td>
                                         <td data-label="Acciones" class="text-end">
@@ -684,6 +706,12 @@ watch(
                                                     <i class="bi bi-download" aria-hidden="true" />
                                                 </a>
                                             </div>
+                                            <span
+                                                v-else-if="documentSlots?.declared_slots?.[slot.key]"
+                                                class="text-body-secondary small"
+                                            >
+                                                No disponible en servidor
+                                            </span>
                                             <span v-else class="text-body-secondary small">—</span>
                                         </td>
                                     </tr>
@@ -739,9 +767,18 @@ watch(
                             </div>
                         </div>
 
-                        <p v-else class="text-body-secondary mb-0">
-                            {{ clientId ? 'Este cliente aún no tiene documentos PDF cargados en Consultora DH.' : 'Importa o registra el cliente en Consultora DH para adjuntar documentos locales.' }}
-                        </p>
+                        <div v-else class="text-body-secondary mb-0">
+                            <p class="mb-2">
+                                {{ clientId ? 'Este cliente aún no tiene documentos PDF cargados en Consultora DH.' : 'Importa o registra el cliente en Consultora DH para adjuntar documentos locales.' }}
+                            </p>
+                            <RouterLink
+                                v-if="clientId"
+                                :to="{ name: 'documentos' }"
+                                class="cdh-btn cdh-btn--secondary btn btn-sm"
+                            >
+                                <i class="bi bi-upload me-1" />Subir documento en Documentos
+                            </RouterLink>
+                        </div>
 
                         <!-- Upload Local PDFs to Samuel 5 Slots -->
                         <form v-if="showUploadForm && canOperate && clientId" class="border-top pt-3 mt-3" @submit.prevent="uploadDocuments">
