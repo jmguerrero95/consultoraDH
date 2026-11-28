@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace App\Services\Samuel;
 
+use App\Domain\Affiliations\SocialSecurityEntityType;
 use App\Domain\Audit\AuditAction;
 use App\Domain\Audit\AuditRecorder;
+use App\Domain\Shared\RecordStatus;
 use App\Models\Client;
+use App\Models\ClientAffiliation;
+use App\Models\ClientCompanyAssignment;
 use App\Models\ClientDocument;
 use App\Models\SamuelCatalogItem;
 use App\Models\SamuelEntityMapping;
@@ -398,6 +402,18 @@ final class SamuelAffiliationService
         $samuelId = (string) ($response['result'] ?? $existingMapping?->samuel_id ?? $preview['afda_numeroidentificacion']);
         $this->linkClient($localClient, $samuelId, 'AFILIADO', $actor);
 
+        // Real-time bidirectional sync into Consultora DH (Client active status, Company assignment, SS affiliations)
+        $this->syncLocalPortfolioAfterAffiliation(
+            localClient: $localClient,
+            planillaCompanySamuelId: (string) ($profile?->samuel_planilla_company_id ?? ''),
+            startDate: $startDate,
+            epsSamuelId: $epsEnabled ? $epsId : '',
+            afpSamuelId: $afpEnabled ? $afpId : '',
+            ccfSamuelId: $ccfEnabled ? $ccfId : '',
+            arlSamuelId: $hasArl ? $arlInsurerId : '',
+            arlRiskClass: $hasArl ? (int) ($profile?->arl_risk_class ?? 1) : null,
+        );
+
         $this->audit->record(AuditAction::SamuelAffiliationSubmitted, $actor, [
             'client_id' => $localClient->id,
             'mode' => 'affiliation',
@@ -783,6 +799,126 @@ final class SamuelAffiliationService
                 'synced_by' => $actor->id,
             ],
         );
+    }
+
+    /**
+     * Keep Consultora DH's local client status, company assignment, and social security
+     * affiliations aligned immediately after a successful Samuel `GestionAfiliados` submission.
+     */
+    private function syncLocalPortfolioAfterAffiliation(
+        Client $localClient,
+        string $planillaCompanySamuelId,
+        string $startDate,
+        string $epsSamuelId,
+        string $afpSamuelId,
+        string $ccfSamuelId,
+        string $arlSamuelId,
+        ?int $arlRiskClass,
+    ): void {
+        if ($localClient->status !== RecordStatus::Active) {
+            $localClient->update(['status' => RecordStatus::Active]);
+        }
+
+        $assignmentId = null;
+        if ($planillaCompanySamuelId !== '') {
+            $localCompanyId = SamuelEntityMapping::query()
+                ->where('local_type', 'company')
+                ->where('samuel_entity', 'empresa_planilla')
+                ->where('samuel_id', $planillaCompanySamuelId)
+                ->value('local_id');
+
+            if ($localCompanyId !== null) {
+                $companyId = (int) $localCompanyId;
+                $openAssignments = ClientCompanyAssignment::query()
+                    ->where('client_id', $localClient->id)
+                    ->whereNull('ended_on')
+                    ->get();
+
+                $matching = $openAssignments->firstWhere('company_id', $companyId);
+                if ($matching !== null) {
+                    $assignmentId = $matching->id;
+                } else {
+                    foreach ($openAssignments as $old) {
+                        $closeDate = $old->started_on !== null && $old->started_on->gt($startDate)
+                            ? $old->started_on->format('Y-m-d')
+                            : $startDate;
+                        $old->update(['ended_on' => $closeDate, 'ended_on_precision' => 'day']);
+                    }
+
+                    $assignmentId = ClientCompanyAssignment::query()->create([
+                        'client_id' => $localClient->id,
+                        'company_id' => $companyId,
+                        'started_on' => $startDate,
+                        'started_on_precision' => 'day',
+                        'notes' => 'Sincronizado tras afiliación en Samuel Empresarial',
+                    ])->id;
+                }
+            }
+        }
+
+        $sentinels = ['', '0', self::SENTINEL_NO_EPS, self::SENTINEL_NO_AFP, self::SENTINEL_NO_CCF, self::SENTINEL_NO_ARL];
+        $targets = [
+            ['type' => SocialSecurityEntityType::Eps, 'key' => 'eps', 'samuel_id' => $epsSamuelId, 'risk' => null],
+            ['type' => SocialSecurityEntityType::Afp, 'key' => 'afp', 'samuel_id' => $afpSamuelId, 'risk' => null],
+            ['type' => SocialSecurityEntityType::Ccf, 'key' => 'ccf', 'samuel_id' => $ccfSamuelId, 'risk' => null],
+            ['type' => SocialSecurityEntityType::Arl, 'key' => 'arl', 'samuel_id' => $arlSamuelId, 'risk' => $arlRiskClass],
+        ];
+
+        foreach ($targets as $t) {
+            if (in_array($t['samuel_id'], $sentinels, true)) {
+                continue;
+            }
+
+            $localEntityId = SamuelEntityMapping::query()
+                ->where('local_type', 'social_security_entity')
+                ->where('samuel_entity', $t['key'])
+                ->where('samuel_id', $t['samuel_id'])
+                ->value('local_id');
+
+            if ($localEntityId === null) {
+                continue;
+            }
+
+            $entityId = (int) $localEntityId;
+            $openRows = ClientAffiliation::query()
+                ->where('client_id', $localClient->id)
+                ->where('type', $t['type'])
+                ->whereNull('ended_on')
+                ->get();
+
+            $alreadyMatches = $openRows->first(function (ClientAffiliation $af) use ($entityId, $t): bool {
+                if ($af->social_security_entity_id !== $entityId) {
+                    return false;
+                }
+                if ($t['type'] === SocialSecurityEntityType::Arl && $t['risk'] !== null) {
+                    return $af->arl_risk_class === $t['risk'];
+                }
+
+                return true;
+            });
+
+            if ($alreadyMatches !== null) {
+                continue;
+            }
+
+            foreach ($openRows as $old) {
+                $closeDate = $old->started_on !== null && $old->started_on->gt($startDate)
+                    ? $old->started_on->format('Y-m-d')
+                    : $startDate;
+                $old->update(['ended_on' => $closeDate, 'ended_on_precision' => 'day']);
+            }
+
+            ClientAffiliation::query()->create([
+                'client_id' => $localClient->id,
+                'social_security_entity_id' => $entityId,
+                'client_company_assignment_id' => $assignmentId,
+                'type' => $t['type'],
+                'started_on' => $startDate,
+                'started_on_precision' => 'day',
+                'arl_risk_class' => $t['type'] === SocialSecurityEntityType::Arl && $t['risk'] !== null && $t['risk'] >= 1 && $t['risk'] <= 5 ? $t['risk'] : null,
+                'notes' => 'Sincronizado tras afiliación en Samuel Empresarial',
+            ]);
+        }
     }
 
     private function findOwnedDocument(Client $localClient, int $documentId): ClientDocument

@@ -251,8 +251,24 @@ final class ClientController extends Controller
             ];
         }
 
+        $samuelLink = null;
+        if ($request->user()?->can('samuel.view')) {
+            $mapping = $client->samuelMappings()->where('samuel_entity', 'afiliado')->first();
+            if ($mapping !== null) {
+                $samuelLink = [
+                    'linked' => true,
+                    'samuel_id' => $mapping->samuel_id,
+                    'status' => $mapping->metadata['samuel_status'] ?? 'AFILIADO',
+                    'last_synced_at' => $mapping->last_synced_at?->toIso8601String(),
+                ];
+            } else {
+                $samuelLink = ['linked' => false, 'samuel_id' => null, 'status' => null, 'last_synced_at' => null];
+            }
+        }
+
         return response()->json([
             'client' => new ClientResource($client),
+            'samuel' => $samuelLink,
             'companies' => $companies,
             'affiliations' => $affiliationsSection,
             'history' => $this->timeline($client, $maySeeRelationships, $maySeeAffiliations),

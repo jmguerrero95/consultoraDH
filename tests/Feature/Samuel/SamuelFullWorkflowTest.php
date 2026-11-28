@@ -6,11 +6,18 @@ namespace Tests\Feature\Samuel;
 
 use App\Domain\Affiliations\SocialSecurityEntityType;
 use App\Domain\Clients\DocumentType;
+use App\Domain\Periods\PeriodStatus;
+use App\Domain\Planillas\ContributionSheetStatus;
+use App\Domain\Planillas\PlanillaOperator;
 use App\Models\Client;
 use App\Models\ClientDocument;
 use App\Models\ClientPilaProfile;
 use App\Models\Company;
+use App\Models\ContributionSheet;
 use App\Models\DocumentType as LocalDocumentType;
+use App\Models\MonthlyPeriod;
+use App\Models\Payment;
+use App\Models\PaymentAllocation;
 use App\Models\SamuelCatalogItem;
 use App\Models\SamuelEntityMapping;
 use App\Models\SocialSecurityEntity;
@@ -776,4 +783,210 @@ test('Round 3 security & reliability hardening: SSRF block, incapacity idempoten
     $this->actingAs($admin)->postJson('/api/samuel/operations/incapacities', $incPayload)->assertCreated();
     // Third replay with SAME key is blocked by idempotency guard
     $this->actingAs($admin)->postJson('/api/samuel/operations/incapacities', $incPayload)->assertUnprocessable();
+});
+
+test('Union bidirectional sync: live receipts/voids update DH ledger without duplicates, affiliation/import sync relationships, PSE marks sheet paid, and COLPENSIONES/CAJASAN auto-map', function (): void {
+    $admin = userWithPermissions(['samuel.view', 'samuel.operate', 'samuel.manage', 'clients.view']);
+
+    // Setup company + EPS + AFP (COLPENSIONES legal name) + catalog items
+    $company = Company::factory()->create(['legal_name' => 'AGRUPADORA UNION SAS', 'tax_id' => '900111222']);
+    SamuelEntityMapping::query()->create([
+        'local_type' => 'company',
+        'local_id' => $company->id,
+        'samuel_entity' => 'empresa_planilla',
+        'samuel_id' => '401',
+        'samuel_code' => '900111222',
+        'samuel_label' => 'AGRUPADORA UNION SAS',
+        'last_synced_at' => now(),
+    ]);
+
+    $eps = SocialSecurityEntity::factory()->create(['type' => SocialSecurityEntityType::Eps, 'name' => 'EPS SURA', 'code' => 'EPS010']);
+    SamuelEntityMapping::query()->create([
+        'local_type' => 'social_security_entity',
+        'local_id' => $eps->id,
+        'samuel_entity' => 'eps',
+        'samuel_id' => '108',
+        'samuel_code' => 'EPS010',
+        'samuel_label' => 'SURA',
+        'last_synced_at' => now(),
+    ]);
+
+    $colpensionesLocal = SocialSecurityEntity::factory()->create([
+        'type' => SocialSecurityEntityType::Afp,
+        'name' => 'Administradora Colombiana de Pensiones',
+        'code' => null,
+    ]);
+    SamuelCatalogItem::query()->create([
+        'catalog' => 'afp',
+        'external_id' => '165',
+        'code' => '25-14',
+        'label' => 'COLPENSIONES',
+        'active' => true,
+        'synced_at' => now(),
+    ]);
+    SamuelCatalogItem::query()->create([
+        'catalog' => 'ccf',
+        'external_id' => '203',
+        'code' => 'CCF39',
+        'label' => 'CAJASAN',
+        'active' => true,
+        'synced_at' => now(),
+    ]);
+
+    // 1. 1-click import creates client, PILA profile, metadata.samuel_status, company assignment & EPS affiliation
+    $this->actingAs($admin)
+        ->postJson('/api/samuel/clients/import', [
+            'summary' => [
+                'samuel_afda_id' => '70001',
+                'status' => 'AFILIADO',
+                'document_type_id' => '3',
+                'document_number' => '1055667788',
+                'first_name' => 'SOFIA',
+                'first_last_name' => 'ROJAS',
+                'affiliation_start_date' => '2026-11-01',
+                'samuel_plan_id' => 74,
+                'samuel_planilla_company_id' => 401,
+                'eps_enabled' => true,
+                'eps_id' => '108',
+                'afp_enabled' => false,
+                'ccf_enabled' => false,
+                'ibc_cop' => 1750905,
+            ],
+        ])
+        ->assertCreated();
+
+    $imported = Client::query()->where('document_number', '1055667788')->with(['activeCompanyAssignments', 'activeAffiliations', 'samuelMappings'])->firstOrFail();
+    expect($imported->activeCompanyAssignments)->toHaveCount(1)
+        ->and($imported->activeCompanyAssignments->first()->company_id)->toBe($company->id)
+        ->and($imported->activeAffiliations)->toHaveCount(1)
+        ->and($imported->activeAffiliations->first()->social_security_entity_id)->toBe($eps->id)
+        ->and($imported->samuelMappings->first()->metadata['samuel_status'])->toBe('AFILIADO');
+
+    // Client detail endpoint exposes Samuel link badge when user has samuel.view
+    $this->actingAs($admin)
+        ->getJson("/api/clients/{$imported->id}")
+        ->assertOk()
+        ->assertJsonPath('samuel.linked', true)
+        ->assertJsonPath('samuel.status', 'AFILIADO');
+
+    // 2. Live receipt emission mirrors into DH ledger AND subsequent alignment creates 0 duplicates; void voids local payment
+    $period = MonthlyPeriod::query()->create([
+        'period_month' => '2026-11-01',
+        'status' => PeriodStatus::Open,
+        'opened_at' => now(),
+        'opened_by' => $admin->id,
+    ]);
+    $sheet = ContributionSheet::query()->create([
+        'monthly_period_id' => $period->id,
+        'company_id' => $company->id,
+        'operator' => PlanillaOperator::Other,
+        'operator_other_name' => 'ARUS',
+        'sheet_number' => 'PL-7788',
+        'status' => ContributionSheetStatus::Submitted,
+        'submitted_on' => now()->format('Y-m-d'),
+        'submitted_by' => $admin->id,
+        'source_digest' => hash('sha256', 'union-test-sheet'),
+        'revision' => 1,
+        'created_by' => $admin->id,
+    ]);
+
+    Http::fake([
+        'samuel.test/Samuel/ApiOperativo/public/index.php/userLogin/LoginUsuario' => samuelLoginOk(),
+        'samuel.test/Samuel/ApiOperativo/public/index.php/Recaudos/GestionPagos' => Http::response(['response' => true, 'result' => 'RC8810']),
+        'samuel.test/Samuel/ApiOperativo/public/index.php/Recaudos/AnulacionReciboPagos' => Http::response(['response' => true, 'result' => 'TRUE']),
+        'samuel.test/Samuel/ApiOperativo/public/index.php/PlanoPlanilla/GestionPagosPlanillaTranferenicaFinal' => Http::response(['response' => true, 'result' => 'OK']),
+        'samuel.test/Samuel/ApiOperativo/public/index.php/Afiliaciones/ConsultarAfiliadosxPlanillaAliadaEstado*' => function (HttpRequest $req) {
+            if (($req->data()['estado'] ?? '') === '55') {
+                return Http::response([
+                    'response' => true,
+                    'result' => [[
+                        'afda_id' => 70001,
+                        'afda_numeroidentificacion' => '1055667788',
+                        'afda_primernombre' => 'SOFIA',
+                        'afda_primerapellido' => 'ROJAS',
+                        'afad_id_empresa_planilla' => 401,
+                        'afad_eps' => 'SI',
+                        'afad_id_eps' => 108,
+                        'afad_afp' => 'SI',
+                        'afad_id_pension' => 165,
+                        'afad_ccf' => 'SI',
+                        'afad_id_ccf' => 203,
+                        'afad_riesgo_arl' => 1,
+                        'afad_id_ibc' => 1750905,
+                    ]],
+                ]);
+            }
+
+            return Http::response(['response' => true, 'result' => []]);
+        },
+        'samuel.test/Samuel/ApiOperativo/public/index.php/Afiliaciones/ConsultarAfiliadosPagos*' => Http::response([
+            'response' => true,
+            'result' => [[
+                'rpen_id' => 9901,
+                'rpded_id' => 9902,
+                'rpen_consecutivo_recibo' => 'RC8810',
+                'rpen_estado_nombre' => 'ACTIVO',
+                'rpen_periodo_pago' => '2026-11',
+                'rpded_numeroidentificacion_afiliado' => '1055667788',
+                'rpded_valor_total' => 250000,
+                'rpded_id_empresa_usuaria' => 401,
+                'rpen_id_forma_pago' => 66,
+                'rpen_fechahora_recibo' => now()->format('Y-m-d H:i:s'),
+            ]],
+        ]),
+        'samuel.test/Samuel/ApiOperativo/public/index.php/InformesGestion/ConsultarPlanillas*' => Http::response(['response' => true, 'result' => []]),
+    ]);
+
+    $receiptRes = $this->actingAs($admin)
+        ->postJson('/api/samuel/payments/receipt', [
+            'confirmed' => true,
+            'identificacion' => '1055667788',
+            'periodo' => '2026-11',
+            'recaudo' => 250000,
+            'fecha_pago' => now()->format('Y-m-d'),
+            'afad_id_forma_pago' => '66',
+            'referencia_pago_1' => 'NA',
+        ])
+        ->assertCreated();
+
+    $localPaymentId = $receiptRes->json('data.local_payment_id');
+    expect($localPaymentId)->toBeInt()->toBeGreaterThan(0);
+    expect(Payment::query()->where('client_id', $imported->id)->count())->toBe(1);
+    expect((int) PaymentAllocation::query()->where('payment_id', $localPaymentId)->sum('amount_cop'))->toBe(250000);
+
+    // Running bulk alignment MUST NOT duplicate that receipt, AND MUST auto-map COLPENSIONES + auto-create CAJASAN!
+    $this->actingAs($admin)
+        ->postJson('/api/samuel/align', ['include_retired' => false, 'sync_operations' => true])
+        ->assertOk();
+
+    expect(Payment::query()->where('client_id', $imported->id)->count())->toBe(1);
+    expect(SamuelEntityMapping::query()->where('local_id', $colpensionesLocal->id)->where('samuel_id', '165')->exists())->toBeTrue();
+    expect(SamuelEntityMapping::query()->where('samuel_entity', 'ccf')->where('samuel_id', '203')->exists())->toBeTrue();
+
+    // Voiding the receipt in Samuel MUST immediately void the local Consultora DH payment!
+    $this->actingAs($admin)
+        ->postJson('/api/samuel/payments/void', [
+            'confirmed' => true,
+            'id_recibo' => '9901',
+            'numero_recibo' => 'RC8810',
+            'motivo_anulacion' => '138',
+            'motivo_observacion' => 'Error de digitacion QA',
+        ])
+        ->assertOk()
+        ->assertJsonPath('data.local_payment_voided', $localPaymentId);
+
+    expect(Payment::query()->find($localPaymentId)?->isVoided())->toBeTrue();
+
+    // Recording PSE transfer marks the linked local ContributionSheet as Paid!
+    $this->actingAs($admin)
+        ->postJson('/api/samuel/planillas/transfer', [
+            'confirmed' => true,
+            'idplanilla' => '554433',
+            'idtranferencia' => 'PSE-998877',
+            'numeroplanilla' => 'PL-7788',
+            'local_sheet_id' => $sheet->id,
+        ])
+        ->assertOk();
+
+    expect($sheet->fresh()->status)->toBe(ContributionSheetStatus::Paid);
 });

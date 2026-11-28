@@ -179,7 +179,15 @@ final class SamuelController extends Controller
             });
         }
 
-        $clients = $query->limit(50)->get()->map(static function (Client $client): array {
+        if ($filter === 'linked') {
+            $query->whereHas('samuelMappings', static fn ($q) => $q->where('samuel_entity', 'afiliado'));
+        } elseif ($filter === 'unlinked') {
+            $query->whereDoesntHave('samuelMappings', static fn ($q) => $q->where('samuel_entity', 'afiliado'));
+        }
+
+        // Apply readiness filters across the full matched set BEFORE capping to 100 rows so no
+        // incomplete or unlinked client is hidden behind an arbitrary pre-filter `limit(50)`.
+        $allMapped = $query->get()->map(static function (Client $client): array {
             $readiness = SamuelPayloadSanitizer::validateAffiliationReadiness(
                 $client,
                 $client->pilaProfile,
@@ -197,6 +205,7 @@ final class SamuelController extends Controller
                 'company_name' => $client->activeCompanyAssignments->first()?->company?->displayName(),
                 'linked' => $mapping !== null,
                 'samuel_id' => $mapping?->samuel_id,
+                'samuel_status' => $mapping?->metadata['samuel_status'] ?? null,
                 'last_synced_at' => $mapping?->last_synced_at?->toIso8601String(),
                 'ready' => $readiness['ready'],
                 'completion_pct' => $readiness['completion_pct'],
@@ -205,18 +214,17 @@ final class SamuelController extends Controller
             ];
         });
 
-        if ($filter === 'linked') {
-            $clients = $clients->where('linked', true)->values();
-        } elseif ($filter === 'unlinked') {
-            $clients = $clients->where('linked', false)->values();
-        } elseif ($filter === 'ready') {
-            $clients = $clients->where('ready', true)->values();
+        if ($filter === 'ready') {
+            $allMapped = $allMapped->where('ready', true)->values();
         } elseif ($filter === 'incomplete') {
-            $clients = $clients->where('ready', false)->values();
+            $allMapped = $allMapped->where('ready', false)->values();
         }
 
+        $totalMatching = $allMapped->count();
+
         return response()->json([
-            'clients' => $clients->values()->all(),
+            'clients' => $allMapped->take(100)->values()->all(),
+            'total_matching' => $totalMatching,
         ]);
     }
 
@@ -376,10 +384,15 @@ final class SamuelController extends Controller
             'summary.sex_code' => ['nullable', 'max:16'],
             'summary.birth_date' => ['nullable', 'string', 'max:30'],
             'summary.document_expedition_date' => ['nullable', 'string', 'max:30'],
+            'summary.affiliation_start_date' => ['nullable', 'string', 'max:30'],
             'summary.samuel_plan_id' => ['nullable', 'integer'],
             'summary.samuel_planilla_company_id' => ['nullable', 'integer'],
             'summary.samuel_client_tercero_id' => ['nullable', 'integer'],
             'summary.samuel_advisor_tercero_id' => ['nullable', 'integer'],
+            'summary.eps_id' => ['nullable', 'max:32'],
+            'summary.afp_id' => ['nullable', 'max:32'],
+            'summary.ccf_id' => ['nullable', 'max:32'],
+            'summary.arl_id' => ['nullable', 'max:32'],
             'summary.arl_risk_class' => ['nullable', 'integer', 'min:0', 'max:5'],
             'summary.pila_cotizante_type' => ['nullable', 'string', 'max:10'],
             'summary.pila_subtipo_cotizante' => ['nullable', 'string', 'max:10'],

@@ -513,6 +513,12 @@ export interface ReadSection<T> {
 
 export interface ClientDetailPayload {
     client: Client;
+    samuel?: {
+        linked: boolean;
+        samuel_id: string | null;
+        status: string | null;
+        last_synced_at: string | null;
+    } | null;
     /**
      * The ARL risk classes, from the domain enum. The interface does not keep its
      * own copy: a second list is a second thing to be wrong about what a class means.

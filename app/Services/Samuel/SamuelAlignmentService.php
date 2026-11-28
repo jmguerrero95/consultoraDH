@@ -184,7 +184,7 @@ final class SamuelAlignmentService
                     }
                 }
 
-                $affiliationsSynced += $this->syncActiveAffiliations($client, $row, $assignmentId, $entityMaps);
+                $affiliationsSynced += $this->syncActiveAffiliations($client, $row, $assignmentId, $entityMaps, $actor, $now);
             }
         }
 
@@ -222,7 +222,7 @@ final class SamuelAlignmentService
                         $assignmentsSynced++;
                     }
                 }
-                $affiliationsSynced += $this->syncActiveAffiliations($client, $row, $assignmentId, $entityMaps);
+                $affiliationsSynced += $this->syncActiveAffiliations($client, $row, $assignmentId, $entityMaps, $actor, $now);
             }
         }
 
@@ -456,11 +456,37 @@ final class SamuelAlignmentService
                         $metrics['obligations_created']++;
                     }
 
-                    // 2. Create idempotent Payment
+                    // 2. Create or reuse idempotent Payment (matches both synced and live-emitted DH receipts!)
+                    $rpenId = trim((string) ($row['rpen_id'] ?? ''));
+                    $consec = trim((string) ($row['rpen_consecutivo_recibo'] ?? $detailId));
                     $payment = Payment::query()->where('idempotency_key', $idemKey)->first();
+
+                    if ($payment === null && $consec !== '') {
+                        $payment = Payment::query()
+                            ->where('client_id', $client->id)
+                            ->where('reference', 'SAMUEL-RC-'.$consec)
+                            ->first();
+                    }
+
+                    if ($payment === null) {
+                        $candidateIds = array_values(array_filter(array_unique([$detailId, $rpenId, $consec])));
+                        $mappedPaymentId = SamuelEntityMapping::query()
+                            ->where('local_type', 'payment')
+                            ->where('samuel_entity', 'recibo')
+                            ->where(function ($q) use ($candidateIds, $consec): void {
+                                $q->whereIn('samuel_id', $candidateIds);
+                                if ($consec !== '') {
+                                    $q->orWhere('samuel_code', $consec);
+                                }
+                            })
+                            ->value('local_id');
+                        if ($mappedPaymentId !== null) {
+                            $payment = Payment::query()->find((int) $mappedPaymentId);
+                        }
+                    }
+
                     if ($payment === null) {
                         $receivedOn = $this->parseDate($row['rpen_fechahora_recibo'] ?? null) ?? $now->format('Y-m-d');
-                        $consec = trim((string) ($row['rpen_consecutivo_recibo'] ?? $detailId));
                         $dias = trim((string) ($row['rpded_dias_cotizados'] ?? '30'));
 
                         $payment = Payment::query()->create([
@@ -474,22 +500,26 @@ final class SamuelAlignmentService
                             'idempotency_key' => $idemKey,
                         ]);
                         $metrics['payments_synced']++;
-
-                        SamuelEntityMapping::query()->updateOrCreate(
-                            [
-                                'local_type' => 'payment',
-                                'local_id' => $payment->id,
-                                'samuel_entity' => 'recibo',
-                            ],
-                            [
-                                'samuel_id' => $detailId,
-                                'samuel_code' => $consec,
-                                'samuel_label' => 'Recibo Samuel #'.$consec,
-                                'last_synced_at' => $now,
-                                'synced_by' => $actorId,
-                            ],
-                        );
                     }
+
+                    SamuelEntityMapping::query()->updateOrCreate(
+                        [
+                            'local_type' => 'payment',
+                            'local_id' => $payment->id,
+                            'samuel_entity' => 'recibo',
+                        ],
+                        [
+                            'samuel_id' => $detailId,
+                            'samuel_code' => $consec,
+                            'samuel_label' => 'Recibo Samuel #'.$consec,
+                            'metadata' => array_filter([
+                                'rpen_id' => $rpenId !== '' ? $rpenId : null,
+                                'rpded_id' => $detailId,
+                            ]),
+                            'last_synced_at' => $now,
+                            'synced_by' => $actorId,
+                        ],
+                    );
 
                     // 3. Allocate payment to obligation if still unpaid (idempotent)
                     $allocKey = 'samuel:alloc:'.$detailId;
@@ -704,15 +734,18 @@ final class SamuelAlignmentService
         Client $client,
         array $row,
         ?int $assignmentId,
-        array $entityMaps,
+        array &$entityMaps,
+        ?User $actor = null,
+        ?Carbon $now = null,
     ): int {
         $changed = 0;
         $startDate = $this->parseDate($row['afad_fechainicioafiliacion'] ?? null) ?? now()->format('Y-m-d');
+        $sentinels = ['', '0', '231', '232', '233', '235'];
 
         $targets = [
-            ['type' => SocialSecurityEntityType::Eps, 'enabled' => $this->parseSiNo($row['afad_eps'] ?? null) ?? true, 'samuel_id' => (string) ($row['afad_id_eps'] ?? ''), 'risk' => null],
-            ['type' => SocialSecurityEntityType::Afp, 'enabled' => $this->parseSiNo($row['afad_afp'] ?? null) ?? true, 'samuel_id' => (string) ($row['afad_id_pension'] ?? ''), 'risk' => null],
-            ['type' => SocialSecurityEntityType::Ccf, 'enabled' => $this->parseSiNo($row['afad_ccf'] ?? null) ?? true, 'samuel_id' => (string) ($row['afad_id_ccf'] ?? ''), 'risk' => null],
+            ['type' => SocialSecurityEntityType::Eps, 'enabled' => $this->parseSiNo($row['afad_eps'] ?? null) ?? true, 'samuel_id' => trim((string) ($row['afad_id_eps'] ?? '')), 'risk' => null],
+            ['type' => SocialSecurityEntityType::Afp, 'enabled' => $this->parseSiNo($row['afad_afp'] ?? null) ?? true, 'samuel_id' => trim((string) ($row['afad_id_pension'] ?? '')), 'risk' => null],
+            ['type' => SocialSecurityEntityType::Ccf, 'enabled' => $this->parseSiNo($row['afad_ccf'] ?? null) ?? true, 'samuel_id' => trim((string) ($row['afad_id_ccf'] ?? '')), 'risk' => null],
         ];
 
         // Resolve ARL from the planilla company catalog payload + client's risk class (1..5)
@@ -723,8 +756,8 @@ final class SamuelAlignmentService
                 ->where('catalog', 'planilla_companies')
                 ->where('external_id', $planillaCoId)
                 ->first();
-            $arlSamuelId = (string) ($coCatalog?->payload['emus_id_arl'] ?? '');
-            if ($arlSamuelId !== '') {
+            $arlSamuelId = trim((string) ($coCatalog?->payload['emus_id_arl'] ?? $row['afad_arl'] ?? ''));
+            if (! in_array($arlSamuelId, $sentinels, true)) {
                 $targets[] = [
                     'type' => SocialSecurityEntityType::Arl,
                     'enabled' => true,
@@ -736,9 +769,22 @@ final class SamuelAlignmentService
 
         foreach ($targets as $t) {
             $typeVal = $t['type']->value;
-            $localEntityId = $entityMaps[$typeVal][$t['samuel_id']] ?? null;
+            if (! $t['enabled'] || in_array($t['samuel_id'], $sentinels, true)) {
+                continue;
+            }
 
-            if (! $t['enabled'] || $localEntityId === null) {
+            $localEntityId = $entityMaps[$typeVal][$t['samuel_id']] ?? null;
+            if ($localEntityId === null) {
+                $localEntityId = $this->resolveOrCreateSocialSecurityEntity(
+                    $t['type'],
+                    $t['samuel_id'],
+                    $entityMaps,
+                    $actor,
+                    $now ?? now(),
+                );
+            }
+
+            if ($localEntityId === null) {
                 continue;
             }
 
@@ -1175,6 +1221,117 @@ final class SamuelAlignmentService
         return $matched;
     }
 
+    /**
+     * Auto-resolve or create a missing local `SocialSecurityEntity` used by an active Samuel
+     * affiliate (e.g. COLPENSIONES, NUEVA EPS MOVILIDAD, COOSALUD MOVILIDAD, CAJASAN) so
+     * Consultora DH and Samuel maintain 100% entity coverage with zero unmapped active affiliates.
+     *
+     * @param  array<string, array<string, int>>  $entityMaps
+     */
+    private function resolveOrCreateSocialSecurityEntity(
+        SocialSecurityEntityType $type,
+        string $samuelEntityId,
+        array &$entityMaps,
+        ?User $actor,
+        Carbon $now,
+    ): ?int {
+        $typeVal = $type->value;
+        $catalogKey = strtolower($typeVal);
+
+        $catalogItem = SamuelCatalogItem::query()
+            ->where('catalog', $catalogKey)
+            ->where('external_id', $samuelEntityId)
+            ->first();
+
+        if ($catalogItem === null) {
+            return null;
+        }
+
+        $remoteCode = strtoupper(trim((string) ($catalogItem->code ?? '')));
+        $remoteLabel = trim($catalogItem->label);
+        $remoteNorm = $this->normalizeEntityName($remoteLabel);
+
+        // 1. Try matching an existing unmapped local entity of the same type
+        $alreadyMappedLocalIds = SamuelEntityMapping::query()
+            ->where('local_type', 'social_security_entity')
+            ->where('samuel_entity', $catalogKey)
+            ->pluck('local_id')
+            ->all();
+
+        $unmappedLocals = SocialSecurityEntity::query()
+            ->where('type', $type)
+            ->where('status', RecordStatus::Active)
+            ->whereNotIn('id', $alreadyMappedLocalIds)
+            ->get();
+
+        $entity = null;
+        foreach ($unmappedLocals as $candidate) {
+            $localCode = strtoupper(trim((string) ($candidate->code ?? '')));
+            if ($remoteCode !== '' && $localCode !== '' && $localCode === $remoteCode) {
+                $entity = $candidate;
+                break;
+            }
+            $localNorm = $this->normalizeEntityName($candidate->name);
+            if ($this->entityNamesMatch($localNorm, $remoteNorm)) {
+                $entity = $candidate;
+                break;
+            }
+        }
+
+        // 2. If still absent locally (e.g. Movilidad EPS or regional CCF like CAJASAN), create cleanly
+        if ($entity === null && $remoteLabel !== '') {
+            $entity = SocialSecurityEntity::query()->create([
+                'type' => $type,
+                'name' => mb_substr($remoteLabel, 0, 150),
+                'code' => $remoteCode !== '' ? mb_substr($remoteCode, 0, 40) : null,
+                'status' => RecordStatus::Active,
+            ]);
+        }
+
+        if ($entity === null) {
+            return null;
+        }
+
+        SamuelEntityMapping::query()->updateOrCreate(
+            [
+                'local_type' => 'social_security_entity',
+                'local_id' => $entity->id,
+                'samuel_entity' => $catalogKey,
+            ],
+            [
+                'samuel_id' => $samuelEntityId,
+                'samuel_code' => $catalogItem->code,
+                'samuel_label' => $catalogItem->label,
+                'last_synced_at' => $now,
+                'synced_by' => $actor?->id,
+            ],
+        );
+
+        $entityMaps[$typeVal][$samuelEntityId] = $entity->id;
+
+        return $entity->id;
+    }
+
+    private function entityNamesMatch(string $localNorm, string $remoteNorm): bool
+    {
+        if ($localNorm === '' || $remoteNorm === '') {
+            return false;
+        }
+
+        if ($localNorm === $remoteNorm) {
+            return true;
+        }
+
+        // Known Colombian PILA legal vs trade name equivalence
+        $colpensionesAliases = ['COLPENSIONES', 'ADMINISTRADORA COLOMBIANA PENSIONES', 'ADMINISTRADORA COLOMBIANA DE PENSIONES'];
+        if (in_array($localNorm, $colpensionesAliases, true) && in_array($remoteNorm, $colpensionesAliases, true)) {
+            return true;
+        }
+
+        return (strlen($localNorm) >= 4 && str_contains($remoteNorm, $localNorm))
+            || (strlen($remoteNorm) >= 4 && str_contains($localNorm, $remoteNorm));
+    }
+
     private function alignSocialSecurityEntities(?User $actor, Carbon $now): int
     {
         $catalogMap = ['EPS' => 'eps', 'ARL' => 'arl', 'CCF' => 'ccf', 'AFP' => 'afp'];
@@ -1212,9 +1369,7 @@ final class SamuelAlignmentService
             if ($hit === null && $localNorm !== '') {
                 foreach ($candidates as $item) {
                     $remoteNorm = $this->normalizeEntityName($item->label);
-                    if ($remoteNorm === $localNorm
-                        || (strlen($localNorm) >= 4 && str_contains($remoteNorm, $localNorm))
-                        || (strlen($remoteNorm) >= 4 && str_contains($localNorm, $remoteNorm))) {
+                    if ($this->entityNamesMatch($localNorm, $remoteNorm)) {
                         $hit = $item;
                         break;
                     }

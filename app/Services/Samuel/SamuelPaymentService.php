@@ -6,9 +6,20 @@ namespace App\Services\Samuel;
 
 use App\Domain\Audit\AuditAction;
 use App\Domain\Audit\AuditRecorder;
+use App\Domain\Billing\ObligationSource;
+use App\Domain\Payments\Actions\ManagePayments;
+use App\Domain\Payments\PaymentMethod;
+use App\Domain\Periods\PeriodStatus;
+use App\Models\Client;
+use App\Models\ClientCompanyAssignment;
+use App\Models\MonthlyObligation;
+use App\Models\MonthlyPeriod;
+use App\Models\Payment;
+use App\Models\PaymentAllocation;
 use App\Models\SamuelEntityMapping;
 use App\Models\SamuelSyncLog;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Fase 3 operational service: Recaudo / Pagos (live liquidation, receipt
@@ -19,6 +30,7 @@ final class SamuelPaymentService
     public function __construct(
         private readonly SamuelClient $client,
         private readonly AuditRecorder $audit,
+        private readonly ManagePayments $managePayments,
     ) {}
 
     /**
@@ -192,7 +204,7 @@ final class SamuelPaymentService
             throw new SamuelException((string) ($response['message'] ?? 'Samuel rechazó la generación del recibo de pago.'));
         }
 
-        $receiptRef = (string) ($response['result'] ?? '');
+        $receiptRef = trim((string) ($response['result'] ?? ''));
 
         if ($localPaymentId !== null && $localPaymentId > 0 && $receiptRef !== '') {
             SamuelEntityMapping::query()->updateOrCreate(
@@ -209,6 +221,17 @@ final class SamuelPaymentService
                     'synced_by' => $actor->id,
                 ],
             );
+        } elseif ($receiptRef !== '') {
+            // Real-time bidirectional sync into Consultora DH ledger (idempotent with SamuelAlignmentService)
+            $localPaymentId = $this->syncEmittedReceiptLocally(
+                docDigits: $docDigits,
+                periodStr: trim((string) ($payload['periodo'] ?? '')),
+                amountCop: (int) round((float) ($payload['recaudo'] ?? $totalCta)),
+                receivedOn: $fechaPago,
+                formaPago: $formaPago,
+                receiptRef: $receiptRef,
+                actor: $actor,
+            );
         }
 
         $this->audit->record(AuditAction::SamuelPaymentSubmitted, $actor, [
@@ -219,6 +242,7 @@ final class SamuelPaymentService
         return [
             'ok' => true,
             'receipt_ref' => $receiptRef,
+            'local_payment_id' => $localPaymentId,
             'print_url' => $receiptRef !== ''
                 ? $this->client->baseUrl().'PrySamuelOperativo/Public/Pages/ModuloReportes/Reportes.php?rp=ImpReci&id='.rawurlencode($receiptRef).'&alida='.$session->aliadaId
                 : null,
@@ -358,14 +382,212 @@ final class SamuelPaymentService
             throw new SamuelException((string) ($response['message'] ?? 'Samuel no realizó la anulación del recibo.'));
         }
 
+        $voidedLocalPaymentId = $this->syncVoidedReceiptLocally(
+            idRecibo: trim((string) ($payload['id_recibo'] ?? '')),
+            numeroRecibo: trim((string) ($payload['numero_recibo'] ?? '')),
+            observation: trim((string) ($payload['motivo_observacion'] ?? '')),
+            actor: $actor,
+        );
+
         $this->audit->record(AuditAction::SamuelPaymentVoided, $actor, [
             'id_recibo' => $payload['id_recibo'] ?? null,
             'numero_recibo' => $payload['numero_recibo'] ?? null,
+            'local_payment_voided' => $voidedLocalPaymentId,
         ]);
 
         return [
             'ok' => true,
             'result' => $result,
+            'local_payment_voided' => $voidedLocalPaymentId,
         ];
+    }
+
+    /**
+     * Immediately mirror a live Samuel payment receipt into Consultora DH's
+     * `payments`, `monthly_periods`, `monthly_obligations`, and `payment_allocations`.
+     */
+    private function syncEmittedReceiptLocally(
+        string $docDigits,
+        string $periodStr,
+        int $amountCop,
+        string $receivedOn,
+        string $formaPago,
+        string $receiptRef,
+        User $actor,
+    ): ?int {
+        if ($docDigits === '' || $amountCop <= 0) {
+            return null;
+        }
+
+        $client = Client::query()
+            ->with(['pilaProfile', 'activeCompanyAssignments'])
+            ->where('document_number', $docDigits)
+            ->first();
+
+        if ($client === null) {
+            return null;
+        }
+
+        $now = now();
+        $reference = 'SAMUEL-RC-'.$receiptRef;
+        $idemKey = 'samuel:rcpt:live:'.$receiptRef;
+
+        return DB::transaction(function () use ($client, $periodStr, $amountCop, $receivedOn, $formaPago, $receiptRef, $reference, $idemKey, $actor, $now): int {
+            $payment = Payment::query()
+                ->where('idempotency_key', $idemKey)
+                ->orWhere(function ($q) use ($client, $reference): void {
+                    $q->where('client_id', $client->id)->where('reference', $reference);
+                })
+                ->first();
+
+            if ($payment === null) {
+                $payment = Payment::query()->create([
+                    'client_id' => $client->id,
+                    'amount_cop' => $amountCop,
+                    'received_on' => $receivedOn,
+                    'method' => $this->mapSamuelPaymentMethod($formaPago),
+                    'reference' => $reference,
+                    'notes' => mb_substr("Recibo emitido en Samuel desde Consultora DH (Periodo {$periodStr})", 0, 250),
+                    'created_by' => $actor->id,
+                    'idempotency_key' => $idemKey,
+                ]);
+            }
+
+            SamuelEntityMapping::query()->updateOrCreate(
+                [
+                    'local_type' => 'payment',
+                    'local_id' => $payment->id,
+                    'samuel_entity' => 'recibo',
+                ],
+                [
+                    'samuel_id' => $receiptRef,
+                    'samuel_code' => $receiptRef,
+                    'samuel_label' => 'Recibo Samuel #'.$receiptRef,
+                    'last_synced_at' => $now,
+                    'synced_by' => $actor->id,
+                ],
+            );
+
+            // Allocate against the client's period obligation when period & company are resolvable
+            if (preg_match('/^(\d{4})-(\d{2})$/', $periodStr, $m) === 1) {
+                $period = MonthlyPeriod::query()->firstOrCreate(
+                    ['period_month' => $m[1].'-'.$m[2].'-01'],
+                    [
+                        'status' => PeriodStatus::Open,
+                        'opened_at' => $now,
+                        'opened_by' => $actor->id,
+                    ],
+                );
+
+                $companyId = null;
+                $planillaCoId = $client->pilaProfile?->samuel_planilla_company_id;
+                if ($planillaCoId !== null) {
+                    $mappedCo = SamuelEntityMapping::query()
+                        ->where('local_type', 'company')
+                        ->where('samuel_entity', 'empresa_planilla')
+                        ->where('samuel_id', (string) $planillaCoId)
+                        ->value('local_id');
+                    $companyId = $mappedCo !== null ? (int) $mappedCo : null;
+                }
+                if ($companyId === null) {
+                    $companyId = $client->activeCompanyAssignments->first()?->company_id;
+                }
+
+                if ($companyId !== null) {
+                    $obligation = MonthlyObligation::query()
+                        ->where('period_id', $period->id)
+                        ->where('client_id', $client->id)
+                        ->where('company_id', $companyId)
+                        ->first();
+
+                    if ($obligation === null) {
+                        $assignment = ClientCompanyAssignment::query()
+                            ->where('client_id', $client->id)
+                            ->where('company_id', $companyId)
+                            ->latest('started_on')
+                            ->first();
+
+                        $obligation = MonthlyObligation::query()->create([
+                            'period_id' => $period->id,
+                            'client_id' => $client->id,
+                            'company_id' => $companyId,
+                            'client_company_assignment_id' => $assignment?->id,
+                            'base_amount_cop' => $amountCop,
+                            'due_on' => $period->period_month->copy()->endOfMonth(),
+                            'generated_at' => $now,
+                            'generated_by' => $actor->id,
+                            'source' => ObligationSource::ManualCorrection,
+                        ]);
+                    }
+
+                    $allocKey = 'samuel:alloc:live:'.$receiptRef;
+                    if (! PaymentAllocation::query()->where('idempotency_key', $allocKey)->exists()) {
+                        $toAllocate = min($obligation->balance(), $payment->unallocatedAmount());
+                        if ($toAllocate > 0) {
+                            PaymentAllocation::query()->create([
+                                'payment_id' => $payment->id,
+                                'obligation_id' => $obligation->id,
+                                'amount_cop' => $toAllocate,
+                                'created_by' => $actor->id,
+                                'idempotency_key' => $allocKey,
+                            ]);
+                        }
+                    }
+                }
+            }
+
+            return $payment->id;
+        });
+    }
+
+    /**
+     * Immediately void the corresponding local Consultora DH payment when a Samuel receipt is voided.
+     */
+    private function syncVoidedReceiptLocally(
+        string $idRecibo,
+        string $numeroRecibo,
+        string $observation,
+        User $actor,
+    ): ?int {
+        $payment = null;
+        $candidates = array_values(array_filter(array_unique([$idRecibo, $numeroRecibo])));
+
+        if ($candidates !== []) {
+            $mappedId = SamuelEntityMapping::query()
+                ->where('local_type', 'payment')
+                ->where('samuel_entity', 'recibo')
+                ->where(function ($q) use ($candidates): void {
+                    $q->whereIn('samuel_id', $candidates)
+                        ->orWhereIn('samuel_code', $candidates);
+                })
+                ->value('local_id');
+
+            if ($mappedId !== null) {
+                $payment = Payment::query()->find((int) $mappedId);
+            }
+        }
+
+        if ($payment === null && $numeroRecibo !== '') {
+            $payment = Payment::query()->where('reference', 'SAMUEL-RC-'.$numeroRecibo)->first();
+        }
+
+        if ($payment === null || $payment->isVoided()) {
+            return null;
+        }
+
+        $reason = mb_substr('Anulado en Samuel Empresarial'.($observation !== '' ? ': '.$observation : ''), 0, 250);
+        $this->managePayments->void($payment, $reason, $actor);
+
+        return $payment->id;
+    }
+
+    private function mapSamuelPaymentMethod(string $formaPagoId): PaymentMethod
+    {
+        return match (trim($formaPagoId)) {
+            '66' => PaymentMethod::Cash,
+            '67' => PaymentMethod::Deposit,
+            '183', '184', '185', '7089', '7092' => PaymentMethod::BankTransfer,
+            default => PaymentMethod::Other,
+        };
     }
 }

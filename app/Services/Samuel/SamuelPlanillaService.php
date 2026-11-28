@@ -6,6 +6,7 @@ namespace App\Services\Samuel;
 
 use App\Domain\Audit\AuditAction;
 use App\Domain\Audit\AuditRecorder;
+use App\Domain\Planillas\ContributionSheetStatus;
 use App\Models\ContributionSheet;
 use App\Models\SamuelEntityMapping;
 use App\Models\SamuelSyncLog;
@@ -279,24 +280,55 @@ final class SamuelPlanillaService
             operation: 'planilla.record_transfer',
         );
 
+        $samuelPlanillaId = trim((string) ($payload['idplanilla'] ?? ''));
+        $transferRef = trim((string) ($payload['idtranferencia'] ?? ''));
+
+        $sheet = null;
         if ($localSheetId !== null && $localSheetId > 0) {
             $sheet = ContributionSheet::query()->find($localSheetId);
-            if ($sheet !== null) {
-                SamuelEntityMapping::query()->updateOrCreate(
-                    [
-                        'local_type' => 'contribution_sheet',
-                        'local_id' => $sheet->id,
-                        'samuel_entity' => 'planilla',
-                    ],
-                    [
-                        'samuel_id' => (string) ($payload['idplanilla'] ?? ''),
-                        'samuel_code' => isset($payload['numeroplanilla']) ? (string) $payload['numeroplanilla'] : null,
-                        'samuel_label' => 'Planilla Samuel #'.($payload['numeroplanilla'] ?? $payload['idplanilla'] ?? ''),
-                        'last_synced_at' => now(),
-                        'synced_by' => $actor->id,
-                    ],
-                );
+        } elseif ($samuelPlanillaId !== '') {
+            $mappedSheetId = SamuelEntityMapping::query()
+                ->where('local_type', 'contribution_sheet')
+                ->where('samuel_entity', 'planilla')
+                ->where('samuel_id', $samuelPlanillaId)
+                ->value('local_id');
+            if ($mappedSheetId !== null) {
+                $sheet = ContributionSheet::query()->find((int) $mappedSheetId);
             }
+        }
+
+        if ($sheet !== null) {
+            $sheetUpdates = [];
+            if ($sheet->status !== ContributionSheetStatus::Paid) {
+                $sheetUpdates['status'] = ContributionSheetStatus::Paid;
+                $sheetUpdates['paid_on'] = now()->format('Y-m-d');
+                $sheetUpdates['paid_by'] = $actor->id;
+                if ($sheet->submitted_on === null) {
+                    $sheetUpdates['submitted_on'] = now()->format('Y-m-d');
+                    $sheetUpdates['submitted_by'] = $actor->id;
+                }
+            }
+            if ($transferRef !== '' && blank($sheet->reference)) {
+                $sheetUpdates['reference'] = $transferRef;
+            }
+            if ($sheetUpdates !== []) {
+                $sheet->update($sheetUpdates);
+            }
+
+            SamuelEntityMapping::query()->updateOrCreate(
+                [
+                    'local_type' => 'contribution_sheet',
+                    'local_id' => $sheet->id,
+                    'samuel_entity' => 'planilla',
+                ],
+                [
+                    'samuel_id' => $samuelPlanillaId,
+                    'samuel_code' => isset($payload['numeroplanilla']) ? (string) $payload['numeroplanilla'] : null,
+                    'samuel_label' => 'Planilla Samuel #'.($payload['numeroplanilla'] ?? $samuelPlanillaId),
+                    'last_synced_at' => now(),
+                    'synced_by' => $actor->id,
+                ],
+            );
         }
 
         return SamuelPayloadSanitizer::stripSensitiveKeys($response);

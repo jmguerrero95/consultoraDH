@@ -826,6 +826,16 @@ onMounted(async () => {
                             <i class="bi bi-download me-1" />
                             Importar a Consultora DH en 1 clic
                         </AppButton>
+                        <AppButton
+                            v-if="lookupResult.match_state === 'both' && lookupResult.diff.length > 0 && canOperate"
+                            size="sm"
+                            variant="secondary"
+                            :loading="importBusy"
+                            @click="importFromSamuel"
+                        >
+                            <i class="bi bi-arrow-repeat me-1" />
+                            Sincronizar desde Samuel
+                        </AppButton>
                         <RouterLink
                             v-if="lookupResult.local"
                             :to="{ name: 'clients.show', params: { id: lookupResult.local.id } }"

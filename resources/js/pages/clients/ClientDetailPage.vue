@@ -122,6 +122,12 @@ function humanAction(action: string): string {
             'social_security_entity.created': 'Entidad registrada',
             'social_security_entity.updated': 'Entidad actualizada',
             'social_security_entity.deactivated': 'Entidad desactivada',
+            'samuel.client_imported': 'Cliente importado desde Samuel',
+            'samuel.pila_profile_updated': 'Perfil PILA / Samuel actualizado',
+            'samuel.affiliation_submitted': 'Afiliación enviada a Samuel',
+            'samuel.documents_uploaded': 'Soportes PDF subidos a Samuel',
+            'samuel.arl_requested': 'Trámite ARL procesado en Samuel',
+            'samuel.affiliate_deactivated': 'Afiliado inactivado en Samuel',
         }[action] ?? action
     );
 }
@@ -854,6 +860,23 @@ const historyCompanies = computed<Assignment[]>(() => payload.value?.companies.h
                             :class="payload.client.status === 'active' ? 'cdh-badge--success' : 'cdh-badge--neutral'"
                         >
                             {{ payload.client.status_label }}
+                        </span>
+                        <span
+                            v-if="canSeeSamuel && payload.samuel"
+                            class="cdh-badge"
+                            :class="
+                                payload.samuel.linked
+                                    ? payload.samuel.status === 'RETIRADO'
+                                        ? 'cdh-badge--warning'
+                                        : 'cdh-badge--info'
+                                    : 'cdh-badge--neutral'
+                            "
+                        >
+                            {{
+                                payload.samuel.linked
+                                    ? `Samuel: ${payload.samuel.status || 'AFILIADO'} (#${payload.samuel.samuel_id})`
+                                    : 'Samuel: Sin vincular'
+                            }}
                         </span>
                     </p>
                 </div>

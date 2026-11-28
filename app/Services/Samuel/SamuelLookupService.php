@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace App\Services\Samuel;
 
+use App\Domain\Affiliations\SocialSecurityEntityType;
 use App\Domain\Audit\AuditAction;
 use App\Domain\Audit\AuditRecorder;
 use App\Domain\Clients\DocumentNumber;
 use App\Domain\Clients\DocumentType;
 use App\Domain\Shared\RecordStatus;
 use App\Models\Client;
+use App\Models\ClientAffiliation;
+use App\Models\ClientCompanyAssignment;
 use App\Models\ClientPilaProfile;
 use App\Models\SamuelEntityMapping;
 use App\Models\User;
@@ -329,6 +332,7 @@ final class SamuelLookupService
             );
 
             $samuelId = trim((string) ($samuelSummary['samuel_afda_id'] ?? ''));
+            $samuelStatus = strtoupper(trim((string) ($samuelSummary['status'] ?? 'AFILIADO'))) ?: 'AFILIADO';
             if ($samuelId !== '') {
                 SamuelEntityMapping::query()->updateOrCreate(
                     [
@@ -340,10 +344,15 @@ final class SamuelLookupService
                         'samuel_id' => $samuelId,
                         'samuel_code' => $docNumber,
                         'samuel_label' => $client->fullName(),
+                        'metadata' => ['samuel_status' => $samuelStatus],
                         'last_synced_at' => now(),
                         'synced_by' => $actor->id,
                     ],
                 );
+            }
+
+            if ($samuelStatus === 'AFILIADO') {
+                $this->syncImportedRelationships($client, $samuelSummary);
             }
 
             $this->audit->record(AuditAction::SamuelClientImported, $actor, [
@@ -352,8 +361,95 @@ final class SamuelLookupService
                 'has_samuel_id' => $samuelId !== '',
             ]);
 
-            return $client->fresh(['pilaProfile', 'samuelMappings']);
+            return $client->fresh(['pilaProfile', 'samuelMappings', 'activeCompanyAssignments', 'activeAffiliations']);
         });
+    }
+
+    /**
+     * Populate local `ClientCompanyAssignment` and `ClientAffiliation` rows during
+     * 1-click import from Samuel so the client's Empresas and Afiliaciones tabs are immediately synced.
+     *
+     * @param  array<string, mixed>  $samuelSummary
+     */
+    private function syncImportedRelationships(Client $client, array $samuelSummary): void
+    {
+        $startDate = $this->parseDate($samuelSummary['affiliation_start_date'] ?? null) ?? now()->format('Y-m-d');
+        $assignmentId = null;
+
+        $planillaCoId = trim((string) ($samuelSummary['samuel_planilla_company_id'] ?? ''));
+        if ($planillaCoId !== '') {
+            $localCompanyId = SamuelEntityMapping::query()
+                ->where('local_type', 'company')
+                ->where('samuel_entity', 'empresa_planilla')
+                ->where('samuel_id', $planillaCoId)
+                ->value('local_id');
+
+            if ($localCompanyId !== null) {
+                $companyId = (int) $localCompanyId;
+                $existingAssign = ClientCompanyAssignment::query()
+                    ->where('client_id', $client->id)
+                    ->where('company_id', $companyId)
+                    ->whereNull('ended_on')
+                    ->first();
+
+                if ($existingAssign !== null) {
+                    $assignmentId = $existingAssign->id;
+                } else {
+                    $assignmentId = ClientCompanyAssignment::query()->create([
+                        'client_id' => $client->id,
+                        'company_id' => $companyId,
+                        'started_on' => $startDate,
+                        'started_on_precision' => 'day',
+                        'notes' => 'Importado desde Samuel Empresarial',
+                    ])->id;
+                }
+            }
+        }
+
+        $sentinels = ['', '0', '231', '232', '233', '235'];
+        $risk = $this->nullableInt($samuelSummary['arl_risk_class'] ?? null);
+        $targets = [
+            ['type' => SocialSecurityEntityType::Eps, 'key' => 'eps', 'enabled' => (bool) ($samuelSummary['eps_enabled'] ?? true), 'samuel_id' => trim((string) ($samuelSummary['eps_id'] ?? '')), 'risk' => null],
+            ['type' => SocialSecurityEntityType::Afp, 'key' => 'afp', 'enabled' => (bool) ($samuelSummary['afp_enabled'] ?? true), 'samuel_id' => trim((string) ($samuelSummary['afp_id'] ?? '')), 'risk' => null],
+            ['type' => SocialSecurityEntityType::Ccf, 'key' => 'ccf', 'enabled' => (bool) ($samuelSummary['ccf_enabled'] ?? true), 'samuel_id' => trim((string) ($samuelSummary['ccf_id'] ?? '')), 'risk' => null],
+            ['type' => SocialSecurityEntityType::Arl, 'key' => 'arl', 'enabled' => true, 'samuel_id' => trim((string) ($samuelSummary['arl_id'] ?? '')), 'risk' => ($risk !== null && $risk >= 1 && $risk <= 5) ? $risk : null],
+        ];
+
+        foreach ($targets as $t) {
+            if (! $t['enabled'] || in_array($t['samuel_id'], $sentinels, true)) {
+                continue;
+            }
+
+            $localEntityId = SamuelEntityMapping::query()
+                ->where('local_type', 'social_security_entity')
+                ->where('samuel_entity', $t['key'])
+                ->where('samuel_id', $t['samuel_id'])
+                ->value('local_id');
+
+            if ($localEntityId === null) {
+                continue;
+            }
+
+            $alreadyOpen = ClientAffiliation::query()
+                ->where('client_id', $client->id)
+                ->where('type', $t['type'])
+                ->where('social_security_entity_id', (int) $localEntityId)
+                ->whereNull('ended_on')
+                ->exists();
+
+            if (! $alreadyOpen) {
+                ClientAffiliation::query()->create([
+                    'client_id' => $client->id,
+                    'social_security_entity_id' => (int) $localEntityId,
+                    'client_company_assignment_id' => $assignmentId,
+                    'type' => $t['type'],
+                    'started_on' => $startDate,
+                    'started_on_precision' => 'day',
+                    'arl_risk_class' => $t['type'] === SocialSecurityEntityType::Arl ? $t['risk'] : null,
+                    'notes' => 'Importado desde Samuel Empresarial',
+                ]);
+            }
+        }
     }
 
     /**
