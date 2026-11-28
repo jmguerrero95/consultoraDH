@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 
 import AppAlert from '@/components/ui/AppAlert.vue';
 import AppButton from '@/components/ui/AppButton.vue';
+import { useDebouncedRef } from '@/composables/useDebouncedRef';
 import { ApiError } from '@/services/http';
-import { samuelApi, type SamuelCatalogItem } from '@/services/samuel';
+import { samuelApi, type SamuelCatalogItem, type SamuelClientQueueItem } from '@/services/samuel';
 import { useToastStore } from '@/stores/toast';
 
 defineProps<{
@@ -20,15 +21,16 @@ const busy = ref(false);
 const error = ref<string | null>(null);
 const filterStatus = ref('172');
 const filterDoc = ref('');
+const settledFilterDoc = useDebouncedRef(filterDoc, 350);
 const rows = ref<Record<string, unknown>[]>([]);
 
-// CIE-10 autocomplete
+// Live CIE-10 autocomplete
 const cieTerm = ref('');
+const settledCieTerm = useDebouncedRef(cieTerm, 300);
 const cieResults = ref<Record<string, unknown>[]>([]);
 const searchingCie = ref(false);
 
-// Submit new incapacity
-const showCreate = ref(false);
+// Live affiliate picker inside create form
 const createForm = reactive({
     afda_numeroidentificacion: '',
     afda_id_afiliado: '',
@@ -48,8 +50,19 @@ const createForm = reactive({
     inen_incapacidad_observacion: '',
     confirmed: false,
 });
+const createDocRef = computed({
+    get: () => createForm.afda_numeroidentificacion,
+    set: (v: string) => {
+        createForm.afda_numeroidentificacion = v;
+    },
+});
+const settledCreateDoc = useDebouncedRef(createDocRef, 250);
+const affiliateSuggestions = ref<SamuelClientQueueItem[]>([]);
+const suggestionsOpen = ref(false);
+let suggestCtrl: AbortController | null = null;
 
-// Status update modal/panel
+const showCreate = ref(false);
+
 const statusTarget = ref<Record<string, unknown> | null>(null);
 const statusForm = reactive({
     id_inca_encabezado: '',
@@ -67,7 +80,6 @@ const calculatedDays = computed(() => {
     const start = new Date(`${createForm.inen_fecha_inicio}T00:00:00`);
     const end = new Date(`${createForm.inen_fecha_final}T00:00:00`);
     const diff = Math.floor((end.getTime() - start.getTime()) / 86_400_000) + 1;
-
     return Number.isFinite(diff) && diff > 0 ? diff : 1;
 });
 
@@ -77,7 +89,7 @@ async function loadIncapacities(): Promise<void> {
     try {
         const res = await samuelApi.listIncapacities({
             status: filterStatus.value,
-            document_number: filterDoc.value.trim() || undefined,
+            document_number: settledFilterDoc.value.trim() || undefined,
         });
         rows.value = res.incapacities;
     } catch (cause) {
@@ -87,24 +99,26 @@ async function loadIncapacities(): Promise<void> {
     }
 }
 
-async function resolveAffiliateByDoc(): Promise<void> {
-    const doc = createForm.afda_numeroidentificacion.trim();
+async function resolveAffiliateByDoc(docOverride?: string): Promise<void> {
+    const doc = (docOverride ?? createForm.afda_numeroidentificacion).trim();
     if (doc.length < 4) return;
+    suggestionsOpen.value = false;
     busy.value = true;
     error.value = null;
     try {
         const res = await samuelApi.lookup({ document_number: doc, document_type: 'CC', include_bdua: false });
         if (res.samuel?.summary) {
             const s = res.samuel.summary;
+            createForm.afda_numeroidentificacion = doc;
             createForm.afda_id_afiliado = String(s.samuel_afda_id ?? '');
             createForm.afda_id_tipo_identificacion = String(s.document_type_id ?? '3');
             createForm.afad_id_empresa_planilla = String(s.samuel_planilla_company_id ?? '');
             createForm.afad_id_eps_inc = String(s.eps_id ?? '');
             createForm.afad_arl_inc = String(s.arl_id ?? '');
             createForm.afiliado = String(s.full_name ?? '');
-            toast.success(`Afiliado encontrado en Samuel: ${String(s.full_name ?? doc)}`);
+            toast.success(`Afiliado cargado: ${String(s.full_name ?? doc)}`);
         } else {
-            error.value = 'No se encontró ese afiliado en Samuel para radicar incapacidad.';
+            error.value = 'No se encontró ese afiliado activo para radicar incapacidad.';
         }
     } catch (cause) {
         error.value = cause instanceof ApiError ? cause.message : 'Error consultando afiliado.';
@@ -113,11 +127,28 @@ async function resolveAffiliateByDoc(): Promise<void> {
     }
 }
 
-async function runCieSearch(): Promise<void> {
-    if (cieTerm.value.trim().length < 2) return;
+function pickAffiliateSuggestion(item: SamuelClientQueueItem): void {
+    createForm.afda_numeroidentificacion = item.document_number;
+    affiliateSuggestions.value = [];
+    suggestionsOpen.value = false;
+    void resolveAffiliateByDoc(item.document_number);
+}
+
+function hideSuggestionsDeferred(): void {
+    window.setTimeout(() => {
+        suggestionsOpen.value = false;
+    }, 180);
+}
+
+async function runCieSearch(termOverride?: string): Promise<void> {
+    const term = (termOverride ?? cieTerm.value).trim();
+    if (term.length < 2) {
+        cieResults.value = [];
+        return;
+    }
     searchingCie.value = true;
     try {
-        const res = await samuelApi.searchCie10(cieTerm.value.trim());
+        const res = await samuelApi.searchCie10(term);
         cieResults.value = res.items.slice(0, 12);
     } catch {
         cieResults.value = [];
@@ -203,50 +234,97 @@ async function submitStatusUpdate(): Promise<void> {
         busy.value = false;
     }
 }
+
+// Live watchers
+watch([filterStatus, settledFilterDoc], () => {
+    void loadIncapacities();
+});
+
+watch(settledCieTerm, (val) => {
+    void runCieSearch(val);
+});
+
+watch(settledCreateDoc, async (val) => {
+    const clean = val.trim();
+    if (!showCreate.value || clean.length < 2) {
+        affiliateSuggestions.value = [];
+        suggestionsOpen.value = false;
+        return;
+    }
+    suggestCtrl?.abort();
+    const ctrl = new AbortController();
+    suggestCtrl = ctrl;
+    try {
+        const res = await samuelApi.clientQueue({ search: clean, limit: 6 }, ctrl.signal);
+        affiliateSuggestions.value = res.clients;
+        suggestionsOpen.value = res.clients.length > 0;
+    } catch (cause) {
+        if (cause instanceof DOMException && cause.name === 'AbortError') return;
+        affiliateSuggestions.value = [];
+    }
+});
+
+onBeforeUnmount(() => {
+    suggestCtrl?.abort();
+});
 </script>
 
 <template>
-    <div class="card border-0 shadow-sm">
-        <div class="card-header bg-transparent d-flex flex-wrap align-items-center justify-content-between gap-2 small">
-            <span class="fw-semibold">
-                <i class="bi bi-heart-pulse text-danger me-1" />
-                Trámites: Incapacidades CIE-10 en Samuel
-            </span>
-            <div class="d-flex flex-wrap gap-2">
-                <button
-                    v-if="canOperate"
-                    type="button"
-                    class="btn btn-sm btn-primary"
-                    @click="showCreate = !showCreate"
-                >
-                    <i class="bi bi-plus-circle me-1" />
-                    {{ showCreate ? 'Cerrar formulario' : 'Radicar incapacidad' }}
-                </button>
+    <article class="cdh-card">
+        <header class="cdh-card__header d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <div>
+                <h3 class="cdh-card__title mb-0">Incapacidades CIE-10</h3>
+                <p class="cdh-card__subtitle mb-0">Consulta filtrando al vuelo, radica nuevas incapacidades y gestiona su estado.</p>
             </div>
-        </div>
+            <AppButton v-if="canOperate" size="sm" @click="showCreate = !showCreate">
+                <i class="bi bi-plus-lg me-1" />
+                {{ showCreate ? 'Cerrar formulario' : 'Radicar incapacidad' }}
+            </AppButton>
+        </header>
 
-        <div class="card-body small">
+        <div class="cdh-card__body small">
             <AppAlert v-if="error" variant="danger" class="mb-3">{{ error }}</AppAlert>
 
             <!-- Create Form -->
             <form v-if="showCreate && canOperate" class="border rounded p-3 mb-3 bg-body-tertiary" @submit.prevent="submitNewIncapacity">
-                <h6 class="fw-semibold mb-2">Radicar nueva incapacidad en Samuel</h6>
+                <h6 class="fw-semibold mb-2">Nueva incapacidad</h6>
                 <div class="row g-2 mb-2">
-                    <div class="col-12 col-sm-6 col-md-4">
-                        <label class="form-label mb-1">Cédula del afiliado *</label>
+                    <div class="col-12 col-sm-6 col-md-4 position-relative">
+                        <label class="cdh-form-label">Afiliado (nombre o cédula) *</label>
                         <div class="input-group input-group-sm">
-                            <input v-model="createForm.afda_numeroidentificacion" type="text" class="form-control" required />
-                            <button type="button" class="btn btn-outline-secondary" :disabled="busy" @click="resolveAffiliateByDoc">
-                                Buscar
+                            <input
+                                v-model="createForm.afda_numeroidentificacion"
+                                type="search"
+                                class="form-control"
+                                placeholder="Escribe nombre o cédula…"
+                                autocomplete="off"
+                                required
+                                @focus="suggestionsOpen = affiliateSuggestions.length > 0"
+                                @blur="hideSuggestionsDeferred"
+                            />
+                            <button type="button" class="btn btn-outline-secondary" :disabled="busy" @click="resolveAffiliateByDoc()">
+                                Cargar
+                            </button>
+                        </div>
+                        <div v-if="suggestionsOpen && affiliateSuggestions.length > 0" class="inc-suggest shadow-sm">
+                            <button
+                                v-for="item in affiliateSuggestions"
+                                :key="item.id"
+                                type="button"
+                                class="inc-suggest__item"
+                                @mousedown.prevent="pickAffiliateSuggestion(item)"
+                            >
+                                <span class="fw-semibold text-truncate">{{ item.full_name }}</span>
+                                <span class="cdh-mono text-body-secondary">{{ item.document_number }}</span>
                             </button>
                         </div>
                     </div>
                     <div class="col-6 col-md-4">
-                        <label class="form-label mb-1">ID Afiliado Samuel *</label>
+                        <label class="cdh-form-label">ID Afiliado *</label>
                         <input v-model="createForm.afda_id_afiliado" type="text" class="form-control form-control-sm" required />
                     </div>
                     <div class="col-6 col-md-4">
-                        <label class="form-label mb-1">Tipo incapacidad *</label>
+                        <label class="cdh-form-label">Tipo incapacidad *</label>
                         <select v-model="createForm.inen_id_incapacidad_tipo" class="form-select form-select-sm">
                             <option v-for="t in incapacityTypes" :key="t.id" :value="t.id">{{ t.label }}</option>
                             <option v-if="incapacityTypes.length === 0" value="29">Enfermedad Común</option>
@@ -256,30 +334,31 @@ async function submitStatusUpdate(): Promise<void> {
                     </div>
 
                     <div class="col-6 col-md-3">
-                        <label class="form-label mb-1">Fecha inicio *</label>
+                        <label class="cdh-form-label">Fecha inicio *</label>
                         <input v-model="createForm.inen_fecha_inicio" type="date" class="form-control form-control-sm" required />
                     </div>
                     <div class="col-6 col-md-3">
-                        <label class="form-label mb-1">Fecha final *</label>
+                        <label class="cdh-form-label">Fecha final *</label>
                         <input v-model="createForm.inen_fecha_final" type="date" class="form-control form-control-sm" required />
                     </div>
                     <div class="col-6 col-md-3">
-                        <label class="form-label mb-1">Fecha expedición *</label>
+                        <label class="cdh-form-label">Fecha expedición *</label>
                         <input v-model="createForm.inen_fecha_expedicion" type="date" class="form-control form-control-sm" required />
                     </div>
                     <div class="col-6 col-md-3">
-                        <label class="form-label mb-1">Días calculados</label>
+                        <label class="cdh-form-label">Días calculados</label>
                         <input :value="calculatedDays" type="number" class="form-control form-control-sm" readonly />
                     </div>
 
                     <div class="col-12 col-md-6">
-                        <label class="form-label mb-1">Buscar diagnóstico CIE-10</label>
-                        <div class="input-group input-group-sm">
-                            <input v-model="cieTerm" type="text" class="form-control" placeholder="Ej. J00 o lumbago..." @keyup.enter.prevent="runCieSearch" />
-                            <button type="button" class="btn btn-outline-primary" :disabled="searchingCie" @click="runCieSearch">
-                                Buscar CIE-10
-                            </button>
-                        </div>
+                        <label class="cdh-form-label">Diagnóstico CIE-10 (busca al escribir)</label>
+                        <input
+                            v-model="cieTerm"
+                            type="search"
+                            class="form-control form-control-sm"
+                            placeholder="Ej. J00, lumbago, migraña…"
+                        />
+                        <div v-if="searchingCie" class="form-text">Buscando códigos CIE-10…</div>
                         <div v-if="cieResults.length > 0" class="list-group mt-1" style="max-height: 140px; overflow-y: auto">
                             <button
                                 v-for="(item, idx) in cieResults"
@@ -293,30 +372,30 @@ async function submitStatusUpdate(): Promise<void> {
                         </div>
                     </div>
                     <div class="col-5 col-md-2">
-                        <label class="form-label mb-1">Código CIE-10 *</label>
+                        <label class="cdh-form-label">Código *</label>
                         <input v-model="createForm.inen_codigo_diagnostico" type="text" class="form-control form-control-sm" required />
                     </div>
                     <div class="col-7 col-md-4">
-                        <label class="form-label mb-1">Diagnóstico</label>
+                        <label class="cdh-form-label">Nombre diagnóstico</label>
                         <input v-model="createForm.inen_nombre_diagnostico" type="text" class="form-control form-control-sm" />
                     </div>
 
                     <div class="col-6 col-md-3">
-                        <label class="form-label mb-1">Prórroga *</label>
+                        <label class="cdh-form-label">Prórroga *</label>
                         <select v-model="createForm.inen_incapacidad_prorroga" class="form-select form-select-sm">
                             <option value="NO">NO</option>
                             <option value="SI">SÍ</option>
                         </select>
                     </div>
                     <div class="col-6 col-md-4">
-                        <label class="form-label mb-1">Causa externa *</label>
+                        <label class="cdh-form-label">Causa externa *</label>
                         <select v-model="createForm.inen_causa" class="form-select form-select-sm">
                             <option v-for="c in externalCauses" :key="c.id" :value="c.id">{{ c.label }}</option>
                             <option v-if="externalCauses.length === 0" value="169">Enfermedad general</option>
                         </select>
                     </div>
                     <div class="col-12 col-md-5">
-                        <label class="form-label mb-1">Observación (máx. 200)</label>
+                        <label class="cdh-form-label">Observación</label>
                         <input v-model="createForm.inen_incapacidad_observacion" type="text" maxlength="200" class="form-control form-control-sm" />
                     </div>
                 </div>
@@ -324,18 +403,18 @@ async function submitStatusUpdate(): Promise<void> {
                 <div class="form-check mb-2">
                     <input id="confirm-inc" v-model="createForm.confirmed" class="form-check-input" type="checkbox" />
                     <label class="form-check-label fw-semibold text-danger-emphasis" for="confirm-inc">
-                        Confirmo radicar esta incapacidad en Samuel producción.
+                        Confirmo radicar esta incapacidad en producción.
                     </label>
                 </div>
                 <AppButton type="submit" size="sm" :loading="busy" :disabled="!createForm.confirmed">
-                    Radicar incapacidad en Samuel
+                    Radicar incapacidad
                 </AppButton>
             </form>
 
-            <!-- Search bar -->
-            <form class="row g-2 align-items-end mb-3" @submit.prevent="loadIncapacities">
+            <!-- Live Search & Filter Bar -->
+            <div class="row g-2 align-items-end mb-3">
                 <div class="col-12 col-sm-5">
-                    <label class="form-label mb-1">Estado</label>
+                    <label class="cdh-form-label">Estado</label>
                     <select v-model="filterStatus" class="form-select form-select-sm">
                         <option v-for="st in incapacityStatuses" :key="st.id" :value="st.id">{{ st.label }}</option>
                         <option v-if="incapacityStatuses.length === 0" value="172">172 — Radicado</option>
@@ -345,14 +424,16 @@ async function submitStatusUpdate(): Promise<void> {
                         <option v-if="incapacityStatuses.length === 0" value="177">177 — Pagada</option>
                     </select>
                 </div>
-                <div class="col-12 col-sm-4">
-                    <label class="form-label mb-1">Cédula (opcional)</label>
-                    <input v-model="filterDoc" type="text" class="form-control form-control-sm" placeholder="Filtrar por documento" />
+                <div class="col-12 col-sm-5">
+                    <label class="cdh-form-label">Filtrar por cédula (al vuelo)</label>
+                    <input v-model="filterDoc" type="search" class="form-control form-control-sm" placeholder="Escribe documento…" />
                 </div>
-                <div class="col-12 col-sm-3">
-                    <AppButton type="submit" size="sm" class="w-100" :loading="busy">Consultar</AppButton>
+                <div class="col-12 col-sm-2">
+                    <AppButton type="button" variant="secondary" size="sm" class="w-100" :loading="busy" @click="loadIncapacities">
+                        Actualizar
+                    </AppButton>
                 </div>
-            </form>
+            </div>
 
             <!-- Status Update Panel -->
             <form v-if="statusTarget && canOperate" class="border border-primary rounded p-3 mb-3 bg-body-tertiary" @submit.prevent="submitStatusUpdate">
@@ -362,7 +443,7 @@ async function submitStatusUpdate(): Promise<void> {
                 </div>
                 <div class="row g-2 mb-2">
                     <div class="col-6 col-md-4">
-                        <label class="form-label mb-1">Nuevo estado *</label>
+                        <label class="cdh-form-label">Nuevo estado *</label>
                         <select v-model="statusForm.inca_estado" class="form-select form-select-sm">
                             <option value="172">Radicado</option>
                             <option value="173">Aprobado</option>
@@ -373,18 +454,18 @@ async function submitStatusUpdate(): Promise<void> {
                         </select>
                     </div>
                     <div class="col-6 col-md-4">
-                        <label class="form-label mb-1">Fecha estado *</label>
+                        <label class="cdh-form-label">Fecha estado *</label>
                         <input v-model="statusForm.inca_fecha_estado" type="date" class="form-control form-control-sm" required />
                     </div>
                     <div class="col-12 col-md-4">
-                        <label class="form-label mb-1">Nota</label>
+                        <label class="cdh-form-label">Nota</label>
                         <input v-model="statusForm.inca_nota" type="text" maxlength="200" class="form-control form-control-sm" />
                     </div>
                 </div>
                 <div class="form-check mb-2">
                     <input id="confirm-inc-st" v-model="statusForm.confirmed" class="form-check-input" type="checkbox" />
                     <label class="form-check-label fw-semibold text-danger-emphasis" for="confirm-inc-st">
-                        Confirmo cambiar el estado en Samuel producción.
+                        Confirmo cambiar el estado en producción.
                     </label>
                 </div>
                 <AppButton type="submit" size="sm" :loading="busy" :disabled="!statusForm.confirmed">
@@ -393,9 +474,9 @@ async function submitStatusUpdate(): Promise<void> {
             </form>
 
             <!-- Results -->
-            <div v-if="rows.length > 0" class="table-responsive" style="max-height: 260px">
-                <table class="table table-sm align-middle mb-0">
-                    <thead class="table-light">
+            <div v-if="rows.length > 0" class="cdh-table-wrap" style="max-height: 280px; overflow-y: auto">
+                <table class="cdh-table">
+                    <thead>
                         <tr>
                             <th>Afiliado</th>
                             <th>Tipo / Periodo</th>
@@ -406,17 +487,17 @@ async function submitStatusUpdate(): Promise<void> {
                     </thead>
                     <tbody>
                         <tr v-for="(inc, idx) in rows" :key="idx">
-                            <td>
+                            <td data-label="Afiliado">
                                 <div class="fw-semibold">{{ inc.afiliado || inc.nombre || '—' }}</div>
-                                <div class="font-monospace text-body-secondary">{{ inc.inen_numero_identificacion || '' }}</div>
+                                <div class="cdh-mono text-body-secondary">{{ inc.inen_numero_identificacion || '' }}</div>
                             </td>
-                            <td>
+                            <td data-label="Tipo / Periodo">
                                 <div>{{ inc.tipo_incapacidad || inc.inen_codigo_diagnostico || '—' }}</div>
                                 <div class="text-body-secondary">{{ inc.inen_fecha_inicio || '' }} → {{ inc.inen_fecha_final || '' }}</div>
                             </td>
-                            <td>{{ inc.inen_dias || '—' }}</td>
-                            <td><span class="badge text-bg-light border">{{ inc.estado_incapacidad || '—' }}</span></td>
-                            <td class="text-end">
+                            <td data-label="Días">{{ inc.inen_dias || '—' }}</td>
+                            <td data-label="Estado"><span class="cdh-badge cdh-badge--neutral">{{ inc.estado_incapacidad || '—' }}</span></td>
+                            <td data-label="Acción" class="text-end">
                                 <button
                                     v-if="canOperate"
                                     type="button"
@@ -431,8 +512,45 @@ async function submitStatusUpdate(): Promise<void> {
                 </table>
             </div>
             <p v-else class="text-body-secondary mb-0">
-                Pulsa Consultar para ver incapacidades registradas en Samuel o radica una nueva arriba.
+                Selecciona un estado o escribe una cédula para consultar incapacidades registradas.
             </p>
         </div>
-    </div>
+    </article>
 </template>
+
+<style scoped>
+.inc-suggest {
+    position: absolute;
+    left: 0.25rem;
+    right: 0.25rem;
+    top: calc(100% + 2px);
+    z-index: 1050;
+    background: var(--cdh-surface, #fff);
+    border: 1px solid var(--cdh-border, #e2e8f0);
+    border-radius: 0.5rem;
+    max-height: 220px;
+    overflow-y: auto;
+}
+
+.inc-suggest__item {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    padding: 0.45rem 0.65rem;
+    text-align: left;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    border-bottom: 1px solid var(--cdh-border, #f1f5f9);
+    cursor: pointer;
+}
+
+.inc-suggest__item:last-child {
+    border-bottom: 0;
+}
+
+.inc-suggest__item:hover {
+    background: var(--cdh-surface-subtle, #f8fafc);
+}
+</style>

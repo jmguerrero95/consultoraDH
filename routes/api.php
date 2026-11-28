@@ -1137,6 +1137,12 @@ Route::middleware(['auth', 'auth.session', 'user.active', 'throttle:api'])->grou
                 ->name('api.samuel.clients.profile.show');
             Route::get('/clients/{client}/documents', [SamuelController::class, 'clientDocuments'])
                 ->name('api.samuel.clients.documents.index');
+            Route::get('/clients/{client}/documents/{document}/preview', [SamuelController::class, 'previewLocalDocument'])
+                ->name('api.samuel.clients.documents.preview');
+            Route::get('/documents/{documentNumber}/{slot}/preview', [SamuelController::class, 'previewSamuelDocument'])
+                ->where('documentNumber', '[0-9A-Za-z.-]{4,32}')
+                ->where('slot', 'cc|eps|arl|ccf|afp|docu')
+                ->name('api.samuel.documents.preview');
             Route::post('/clients/{client}/calculate', [SamuelController::class, 'calculateAffiliation'])
                 ->name('api.samuel.clients.calculate');
             Route::post('/clients/{client}/arl/certificate', [SamuelController::class, 'arlCertificate'])
@@ -1172,6 +1178,8 @@ Route::middleware(['auth', 'auth.session', 'user.active', 'throttle:api'])->grou
                 ->name('api.samuel.clients.profile.update');
             Route::post('/clients/import', [SamuelController::class, 'importClient'])
                 ->name('api.samuel.clients.import');
+            Route::post('/clients/register', [SamuelController::class, 'registerClient'])
+                ->name('api.samuel.clients.register');
             Route::post('/clients/{client}/pre-affiliate', [SamuelController::class, 'submitPreAffiliation'])
                 ->name('api.samuel.clients.pre-affiliate');
             Route::post('/clients/{client}/affiliate', [SamuelController::class, 'submitAffiliation'])

@@ -1010,3 +1010,216 @@ test('Union bidirectional sync: live receipts/voids update DH ledger without dup
     expect($imported->fresh()->pilaProfile?->pila_cotizante_type)->toBe('03')
         ->and($imported->fresh()->pilaProfile?->notes)->toBe('Nota local valiosa');
 });
+
+test('UX & Source-of-Truth overhaul: SI/NO document slots, HTTPS PDF preview proxy, unified registration wizard, and authoritative alignment', function (): void {
+    $admin = userWithPermissions(['samuel.view', 'samuel.operate', 'samuel.manage']);
+    Storage::fake('documents');
+
+    $company = Company::factory()->create(['legal_name' => 'AGRUPADORA QA SAS', 'tax_id' => '900888777']);
+    SamuelEntityMapping::query()->create([
+        'local_type' => 'company',
+        'local_id' => $company->id,
+        'samuel_entity' => 'empresa_planilla',
+        'samuel_id' => '401',
+        'samuel_code' => '900888777',
+        'samuel_label' => 'AGRUPADORA QA SAS',
+        'last_synced_at' => now(),
+    ]);
+
+    $eps = SocialSecurityEntity::factory()->create(['type' => SocialSecurityEntityType::Eps, 'name' => 'EPS SURA QA']);
+    SamuelEntityMapping::query()->create([
+        'local_type' => 'social_security_entity',
+        'local_id' => $eps->id,
+        'samuel_entity' => 'eps',
+        'samuel_id' => '30',
+        'samuel_label' => 'EPS SURA QA',
+        'last_synced_at' => now(),
+    ]);
+
+    // Existing client with stale address/phone/email and stale afp_enabled=true (causing false AFP warning)
+    $staleClient = Client::factory()->create([
+        'document_type' => DocumentType::CedulaDeCiudadania,
+        'document_number' => '1088776655',
+        'first_names' => 'PEDRO',
+        'last_names' => 'PEREZ',
+        'phone' => '3000000000',
+        'email' => 'old@example.test',
+        'address' => 'Direccion Vieja 123',
+    ]);
+    ClientPilaProfile::query()->create([
+        'client_id' => $staleClient->id,
+        'first_name' => 'PEDRO',
+        'first_last_name' => 'PEREZ',
+        'eps_enabled' => true,
+        'afp_enabled' => true,
+        'ccf_enabled' => true,
+    ]);
+
+    // Store a synthetic local PDF for inline preview test
+    $docType = LocalDocumentType::factory()->create(['name' => 'Cedula']);
+    Storage::disk('documents')->put('qa/cc_pedro.pdf', "%PDF-1.4\n%synthetic\n");
+    $localPdf = ClientDocument::factory()->create([
+        'client_id' => $staleClient->id,
+        'document_type_id' => $docType->id,
+        'title' => 'Cedula Pedro',
+        'original_name' => 'cc_pedro.pdf',
+        'stored_path' => 'qa/cc_pedro.pdf',
+        'mime_type' => 'application/pdf',
+        'size_bytes' => 20,
+        'uploaded_by_user_id' => $admin->id,
+    ]);
+
+    $capturedRegisterAff = null;
+    Http::fake([
+        'samuel.test/Samuel/ApiOperativo/public/index.php/userLogin/LoginUsuario' => samuelLoginOk(),
+        'samuel.test/Samuel/ApiOperativo/public/index.php/Afiliaciones/ConsultarAfiliadosxIdentificacionxAliada*' => Http::response([
+            'response' => true,
+            'result' => [[
+                'afda_id' => 60123,
+                'afda_numeroidentificacion' => '1088776655',
+                'afda_primernombre' => 'PEDRO',
+                'afda_primerapellido' => 'PEREZ',
+                'afda_celular' => '3159998877',
+                'afda_correo' => 'pedro.real@example.test',
+                'afda_direccion' => 'Calle 50 No 20 10',
+                'afad_afp' => 'NO',
+                'afad_eps' => 'SI',
+                'afad_ccf' => 'NO',
+            ]],
+        ]),
+        'samuel.test/Samuel/ApiOperativo/public/index.php/Afiliaciones/ConsultarDocumentosAfiliacion*' => Http::response([
+            'response' => true,
+            'result' => [[
+                'afda_docu_identificacion' => 'SI',
+                'afda_docu_eps' => 'NO',
+                'afda_docu_arl' => 'SI',
+                'afda_docu_ccf' => 'NO',
+                'afda_docu_afp' => 'NO',
+                'afad_enviado_arl' => 'SI',
+            ]],
+        ]),
+        'samuel.test/Samuel/ApiOperativo/public/index.php/Impresiones/ConsultarAfiliadosPagosXafiliado*' => Http::response([
+            'response' => true,
+            'result' => [],
+        ]),
+        'samuel.test/Samuel/PrySamuelOperativo/Public/DocuAfi/634/1088776655/CC1088776655.pdf' => Http::response(
+            "%PDF-1.4\n%remote-cc-pdf\n",
+            200,
+            ['Content-Type' => 'application/pdf'],
+        ),
+        'samuel.test/Samuel/PrySamuelOperativo/Public/DocuAfi/634/1088776655/EPS1088776655.pdf' => Http::response('', 404),
+        'samuel.test/Samuel/ApiOperativo/public/index.php/Afiliaciones/ConsultarAfiliadosxPlanillaAliadaEstado*' => function (HttpRequest $req) {
+            if (($req->data()['estado'] ?? '') === '55') {
+                return Http::response([
+                    'response' => true,
+                    'result' => [[
+                        'afda_id' => 60123,
+                        'afda_numeroidentificacion' => '1088776655',
+                        'afda_primernombre' => 'PEDRO',
+                        'afda_primerapellido' => 'PEREZ',
+                        'afda_celular' => '3159998877',
+                        'afda_correo' => 'pedro.real@example.test',
+                        'afda_direccion' => 'Calle 50 No 20 10',
+                        'afad_id_empresa_planilla' => '401',
+                        'afad_id_eps' => '30',
+                        'afad_eps' => 'SI',
+                        'afad_afp' => 'NO',
+                        'afad_ccf' => 'NO',
+                        'afad_subtipo_cotizante' => '99',
+                    ]],
+                ]);
+            }
+
+            return Http::response(['response' => true, 'result' => []]);
+        },
+        'samuel.test/Samuel/ApiOperativo/public/index.php/Afiliaciones/GestionAfiliados' => function (HttpRequest $req) use (&$capturedRegisterAff) {
+            $capturedRegisterAff = collect($req->data())->pluck('contents', 'name')->all();
+
+            return Http::response(['response' => true, 'result' => 77889]);
+        },
+    ]);
+
+    // 1. Lookup strictly interprets SI/NO slots (never counting 'NO' as uploaded) + returns preview_urls
+    $this->actingAs($admin)
+        ->postJson('/api/samuel/lookup', ['document_number' => '1088776655', 'document_type' => 'CC'])
+        ->assertOk()
+        ->assertJsonPath('samuel.document_slots.uploaded_count', 2)
+        ->assertJsonPath('samuel.document_slots.slots.cc', true)
+        ->assertJsonPath('samuel.document_slots.slots.eps', false)
+        ->assertJsonPath('samuel.document_slots.slots.arl', true)
+        ->assertJsonPath('samuel.document_slots.slots.ccf', false)
+        ->assertJsonPath('samuel.document_slots.slots.afp', false)
+        ->assertJsonPath('samuel.document_slots.preview_urls.cc', '/api/samuel/documents/1088776655/cc/preview')
+        ->assertJsonPath('samuel.document_slots.preview_urls.eps', null);
+
+    // 2. Samuel PDF preview proxy returns inline application/pdf (and 404 when missing)
+    $this->actingAs($admin)
+        ->get('/api/samuel/documents/1088776655/cc/preview')
+        ->assertOk()
+        ->assertHeader('Content-Type', 'application/pdf');
+
+    $this->actingAs($admin)
+        ->get('/api/samuel/documents/1088776655/eps/preview')
+        ->assertNotFound();
+
+    // 3. Local DH PDF preview streams inline application/pdf
+    $this->actingAs($admin)
+        ->get("/api/samuel/clients/{$staleClient->id}/documents/{$localPdf->id}/preview")
+        ->assertOk()
+        ->assertHeader('Content-Type', 'application/pdf');
+
+    // 4. Authoritative alignment overwrites stale DH address/phone/email & afp_enabled=false from active Samuel row
+    $this->actingAs($admin)
+        ->postJson('/api/samuel/align', ['include_retired' => false, 'sync_operations' => false])
+        ->assertOk();
+
+    $staleClient->refresh();
+    expect($staleClient->phone)->toBe('3159998877')
+        ->and($staleClient->email)->toBe('pedro.real@example.test')
+        ->and($staleClient->address)->toBe('Calle 50 No 20 10')
+        ->and($staleClient->pilaProfile?->afp_enabled)->toBeFalse()
+        ->and($staleClient->pilaProfile?->ccf_enabled)->toBeFalse()
+        ->and($staleClient->pilaProfile?->eps_enabled)->toBeTrue();
+
+    // 5. Unified registration endpoint creates DH + PILA + Company + SS + submits Samuel affiliation in one step
+    $regResponse = $this->actingAs($admin)
+        ->postJson('/api/samuel/clients/register', [
+            'document_type' => 'CC',
+            'document_number' => '1099112233',
+            'first_name' => 'ANDREA',
+            'first_last_name' => 'GOMEZ',
+            'birth_date' => '1994-06-15',
+            'document_expedition_date' => '2012-07-01',
+            'sex_code' => '14',
+            'phone' => '3104445566',
+            'email' => 'andrea.qa@example.test',
+            'address' => 'Carrera 10 No 20 30',
+            'department_code' => '11',
+            'city_code' => '11001',
+            'samuel_plan_id' => 74,
+            'samuel_planilla_company_id' => 401,
+            'eps_enabled' => true,
+            'samuel_eps_id' => '30',
+            'afp_enabled' => false,
+            'ccf_enabled' => false,
+            'arl_risk_class' => 1,
+            'pila_cotizante_type' => '03',
+            'pila_subtipo_cotizante' => '99',
+            'ibc_cop' => 1750905,
+            'admin_fee_cop' => 15000,
+            'billing_period_type' => '101',
+            'start_date' => '2026-11-10',
+            'affiliate_in_samuel' => true,
+            'confirmed' => true,
+        ])
+        ->assertCreated()
+        ->assertJsonPath('client.document_number', '1099112233');
+
+    $registered = Client::query()->where('document_number', '1099112233')->firstOrFail();
+    expect($regResponse->json('affiliation'))->not->toBeNull()
+        ->and($registered->pilaProfile?->samuel_plan_id)->toBe(74)
+        ->and($registered->pilaProfile?->afp_enabled)->toBeFalse()
+        ->and($registered->affiliations()->count())->toBe(1)
+        ->and($capturedRegisterAff['afda_numeroidentificacion'])->toBe('1099112233')
+        ->and($capturedRegisterAff['afad_afp'])->toBe('NO');
+});

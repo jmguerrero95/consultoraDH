@@ -220,7 +220,7 @@ final class SamuelLookupService
                 'status' => $samuelStatus,
                 'summary' => $normalizedSamuel,
                 'documents' => $samuelDocuments,
-                'document_slots' => $this->summarizeDocumentSlots($samuelDocuments),
+                'document_slots' => $this->summarizeDocumentSlots($samuelDocuments, $digitsDoc),
                 'receipts_count' => $samuelReceiptsCount,
                 'latest_receipts' => $samuelLatestReceipts,
             ] : null,
@@ -281,14 +281,17 @@ final class SamuelLookupService
             } else {
                 $client = $existing;
                 $updates = [];
-                if (blank($client->email) && ! blank($samuelSummary['email'] ?? null)) {
-                    $updates['email'] = trim((string) $samuelSummary['email']);
+                $incomingEmail = $this->nullableString($samuelSummary['email'] ?? null);
+                if ($incomingEmail !== null && filter_var($incomingEmail, FILTER_VALIDATE_EMAIL)) {
+                    $updates['email'] = $incomingEmail;
                 }
-                if (blank($client->phone) && ! blank($samuelSummary['cell_phone'] ?? null)) {
-                    $updates['phone'] = SamuelPayloadSanitizer::sanitizeDigits((string) $samuelSummary['cell_phone']);
+                $incomingPhone = $this->nullableDigits($samuelSummary['cell_phone'] ?? $samuelSummary['phone'] ?? null);
+                if ($incomingPhone !== null) {
+                    $updates['phone'] = $incomingPhone;
                 }
-                if (blank($client->address) && ! blank($samuelSummary['address'] ?? null)) {
-                    $updates['address'] = trim((string) $samuelSummary['address']);
+                $incomingAddress = $this->nullableString($samuelSummary['address'] ?? null);
+                if ($incomingAddress !== null) {
+                    $updates['address'] = $incomingAddress;
                 }
                 if ($updates !== []) {
                     $client->update($updates);
@@ -374,6 +377,122 @@ final class SamuelLookupService
             ]);
 
             return $client->fresh(['pilaProfile', 'samuelMappings', 'activeCompanyAssignments', 'activeAffiliations']);
+        });
+    }
+
+    /**
+     * Unified single-step client registration from the Samuel hub (when the person
+     * exists in neither Consultora DH nor Samuel yet): creates Client + ClientPilaProfile
+     * + Company Assignment + Social Security Affiliations atomically.
+     *
+     * @param  array<string, mixed>  $input
+     */
+    public function registerCompleteClient(array $input, User $actor): Client
+    {
+        $docType = DocumentType::tryFrom(strtoupper(trim((string) ($input['document_type'] ?? 'CC'))))
+            ?? DocumentType::CedulaDeCiudadania;
+        $docNumber = DocumentNumber::normalise((string) ($input['document_number'] ?? ''), $docType);
+
+        if ($docNumber === '') {
+            throw new SamuelException('Debes indicar un número de documento válido.');
+        }
+
+        $firstName = SamuelPayloadSanitizer::sanitizeName((string) ($input['first_name'] ?? ''));
+        $secondName = SamuelPayloadSanitizer::sanitizeName((string) ($input['second_name'] ?? ''));
+        $firstLastName = SamuelPayloadSanitizer::sanitizeName((string) ($input['first_last_name'] ?? ''));
+        $secondLastName = SamuelPayloadSanitizer::sanitizeName((string) ($input['second_last_name'] ?? ''));
+
+        $firstNames = trim($firstName.' '.$secondName);
+        $lastNames = trim($firstLastName.' '.$secondLastName);
+
+        if ($firstName === '' || $firstLastName === '') {
+            throw new SamuelException('Debes indicar al menos el primer nombre y primer apellido.');
+        }
+
+        return DB::transaction(function () use (
+            $input,
+            $docType,
+            $docNumber,
+            $firstName,
+            $secondName,
+            $firstLastName,
+            $secondLastName,
+            $firstNames,
+            $lastNames,
+            $actor,
+        ): Client {
+            $existing = Client::query()->where('document_number', $docNumber)->first();
+            if ($existing !== null) {
+                throw new SamuelException('Ya existe un cliente registrado en Consultora DH con ese documento.');
+            }
+
+            $client = Client::query()->create([
+                'document_type' => $docType,
+                'document_number' => $docNumber,
+                'first_names' => $firstNames,
+                'last_names' => $lastNames,
+                'email' => $this->nullableString($input['email'] ?? null),
+                'phone' => $this->nullableDigits($input['phone'] ?? null),
+                'address' => $this->nullableString($input['address'] ?? null),
+                'status' => RecordStatus::Active,
+            ]);
+
+            $epsEnabled = (bool) ($input['eps_enabled'] ?? true);
+            $afpEnabled = (bool) ($input['afp_enabled'] ?? true);
+            $ccfEnabled = (bool) ($input['ccf_enabled'] ?? true);
+
+            ClientPilaProfile::query()->create([
+                'client_id' => $client->id,
+                'first_name' => $firstName,
+                'second_name' => $secondName !== '' ? $secondName : null,
+                'first_last_name' => $firstLastName,
+                'second_last_name' => $secondLastName !== '' ? $secondLastName : null,
+                'birth_date' => $this->parseDate($input['birth_date'] ?? null),
+                'document_expedition_date' => $this->parseDate($input['document_expedition_date'] ?? null),
+                'sex_code' => $this->nullableString($input['sex_code'] ?? null),
+                'neighborhood' => $this->nullableString($input['neighborhood'] ?? null),
+                'landline_phone' => $this->nullableDigits($input['landline_phone'] ?? null),
+                'department_code' => $this->nullableString($input['department_code'] ?? null),
+                'city_code' => $this->nullableString($input['city_code'] ?? null),
+                'emergency_contact_name' => $this->nullableString($input['emergency_contact_name'] ?? null),
+                'emergency_contact_phone' => $this->nullableDigits($input['emergency_contact_phone'] ?? null),
+                'emergency_contact_cell' => $this->nullableDigits($input['emergency_contact_cell'] ?? null),
+                'pila_cotizante_type' => $this->nullableString($input['pila_cotizante_type'] ?? null),
+                'pila_subtipo_cotizante' => $this->nullableString($input['pila_subtipo_cotizante'] ?? null),
+                'ibc_cop' => $this->nullableInt($input['ibc_cop'] ?? null) ?? SamuelPayloadSanitizer::DEFAULT_MIN_IBC_COP,
+                'admin_fee_cop' => $this->nullableInt($input['admin_fee_cop'] ?? null) ?? 0,
+                'billing_period_type' => $this->nullableString($input['billing_period_type'] ?? '101'),
+                'samuel_plan_id' => $this->nullableInt($input['samuel_plan_id'] ?? null),
+                'samuel_planilla_company_id' => $this->nullableInt($input['samuel_planilla_company_id'] ?? null),
+                'samuel_client_tercero_id' => $this->nullableInt($input['samuel_client_tercero_id'] ?? null),
+                'samuel_advisor_tercero_id' => $this->nullableInt($input['samuel_advisor_tercero_id'] ?? null),
+                'arl_risk_class' => $this->nullableInt($input['arl_risk_class'] ?? null) ?? 1,
+                'eps_enabled' => $epsEnabled,
+                'afp_enabled' => $afpEnabled,
+                'ccf_enabled' => $ccfEnabled,
+                'job_title' => $this->nullableString($input['job_title'] ?? null),
+                'notes' => $this->nullableString(SamuelPayloadSanitizer::truncateObservation((string) ($input['notes'] ?? ''))),
+                'updated_by' => $actor->id,
+            ]);
+
+            $this->syncImportedRelationships($client, [
+                'affiliation_start_date' => $input['start_date'] ?? now()->format('Y-m-d'),
+                'samuel_planilla_company_id' => $input['samuel_planilla_company_id'] ?? null,
+                'eps_enabled' => $epsEnabled,
+                'eps_id' => $input['samuel_eps_id'] ?? null,
+                'afp_enabled' => $afpEnabled,
+                'afp_id' => $input['samuel_afp_id'] ?? null,
+                'ccf_enabled' => $ccfEnabled,
+                'ccf_id' => $input['samuel_ccf_id'] ?? null,
+                'arl_risk_class' => $input['arl_risk_class'] ?? 1,
+            ]);
+
+            $this->audit->record(AuditAction::SamuelPilaProfileUpdated, $actor, [
+                'client_id' => $client->id,
+                'unified_registration' => true,
+            ]);
+
+            return $client->fresh(['pilaProfile', 'activeCompanyAssignments.company', 'activeAffiliations.entity', 'samuelMappings']);
         });
     }
 
@@ -467,16 +586,28 @@ final class SamuelLookupService
     /**
      * Summarize the 5 PDF support columns returned by `Afiliaciones/ConsultarDocumentosAfiliacion`.
      *
+     * Verified against `ConsultaTodoAfiliado.html` L647-671 & LIVE Samuel: each column holds
+     * `'SI'` / `'NO'` (not a filename), and files live under `DocuAfi/{aliada}/{doc}/{PREFIX}{doc}.pdf`.
+     *
      * @param  list<array<string, mixed>>  $documentRows
-     * @return array{uploaded_count: int, total_slots: int, slots: array{cc: bool, eps: bool, arl: bool, ccf: bool, afp: bool}, arl_sent: bool}
+     * @return array{
+     *     uploaded_count: int,
+     *     total_slots: int,
+     *     slots: array{cc: bool, eps: bool, arl: bool, ccf: bool, afp: bool},
+     *     preview_urls: array<string, string|null>,
+     *     arl_sent: bool
+     * }
      */
-    private function summarizeDocumentSlots(array $documentRows): array
+    private function summarizeDocumentSlots(array $documentRows, string $digitsDoc = ''): array
     {
         $row = $documentRows[0] ?? [];
         $hasFile = static function (mixed $v): bool {
-            $s = trim((string) ($v ?? ''));
+            $s = strtoupper(trim((string) ($v ?? '')));
+            if ($s === '' || $s === 'NO' || $s === 'N' || $s === 'NULL' || $s === '0' || $s === 'FALSE') {
+                return false;
+            }
 
-            return $s !== '' && strtolower($s) !== 'null' && $s !== '0';
+            return in_array($s, ['SI', 'S', '1', 'TRUE'], true) || str_ends_with($s, '.PDF');
         };
 
         $slots = [
@@ -487,10 +618,18 @@ final class SamuelLookupService
             'afp' => $hasFile($row['afda_docu_afp'] ?? null),
         ];
 
+        $previewUrls = [];
+        foreach ($slots as $key => $present) {
+            $previewUrls[$key] = ($present && $digitsDoc !== '')
+                ? '/api/samuel/documents/'.rawurlencode($digitsDoc).'/'.$key.'/preview'
+                : null;
+        }
+
         return [
             'uploaded_count' => count(array_filter($slots)),
             'total_slots' => 5,
             'slots' => $slots,
+            'preview_urls' => $previewUrls,
             'arl_sent' => in_array(strtoupper(trim((string) ($row['afad_enviado_arl'] ?? ''))), ['SI', 'S', '1', 'TRUE'], true),
         ];
     }

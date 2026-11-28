@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 
 import AppAlert from '@/components/ui/AppAlert.vue';
 import AppButton from '@/components/ui/AppButton.vue';
+import { useDebouncedRef } from '@/composables/useDebouncedRef';
 import { ApiError } from '@/services/http';
-import { samuelApi, type SamuelCatalogItem } from '@/services/samuel';
+import { samuelApi, type SamuelCatalogItem, type SamuelClientQueueItem } from '@/services/samuel';
 import { useToastStore } from '@/stores/toast';
 
 defineProps<{
@@ -19,12 +20,75 @@ const toast = useToastStore();
 const busy = ref(false);
 const error = ref<string | null>(null);
 
-// Pending lookup & liquidation
+// Pending lookup & liquidation with live client suggestions
 const pendingForm = reactive({
     document_number: '',
     period: '',
     document_type_id: '3',
 });
+const docSearchRef = computed({
+    get: () => pendingForm.document_number,
+    set: (v: string) => {
+        pendingForm.document_number = v;
+    },
+});
+const settledDocSearch = useDebouncedRef(docSearchRef, 250);
+const clientSuggestions = ref<SamuelClientQueueItem[]>([]);
+const suggestionsOpen = ref(false);
+let suggestController: AbortController | null = null;
+
+async function loadSuggestions(term: string): Promise<void> {
+    const clean = term.trim();
+    if (clean.length < 2) {
+        clientSuggestions.value = [];
+        suggestionsOpen.value = false;
+        return;
+    }
+    suggestController?.abort();
+    const ctrl = new AbortController();
+    suggestController = ctrl;
+    try {
+        const res = await samuelApi.clientQueue({ search: clean, limit: 6 }, ctrl.signal);
+        clientSuggestions.value = res.clients;
+        suggestionsOpen.value = res.clients.length > 0;
+    } catch (cause) {
+        if (cause instanceof DOMException && cause.name === 'AbortError') return;
+        clientSuggestions.value = [];
+    }
+}
+
+function pickClient(client: SamuelClientQueueItem): void {
+    pendingForm.document_number = client.document_number;
+    suggestionsOpen.value = false;
+    clientSuggestions.value = [];
+    if (pendingForm.period) {
+        void searchPending();
+    }
+}
+
+function hideSuggestionsDeferred(): void {
+    window.setTimeout(() => {
+        suggestionsOpen.value = false;
+    }, 180);
+}
+
+watch(settledDocSearch, (val) => {
+    void loadSuggestions(val);
+});
+
+watch(
+    () => pendingForm.period,
+    (period) => {
+        if (period && pendingForm.document_number.replace(/\D+/g, '').length >= 4) {
+            void searchPending();
+        }
+    },
+);
+
+onBeforeUnmount(() => {
+    suggestController?.abort();
+});
+
 const todayIso = new Date().toISOString().slice(0, 10);
 const pendingRows = ref<Record<string, unknown>[]>([]);
 const liquidationDays = ref<number>(30);
@@ -34,7 +98,6 @@ const liquidatedPayload = ref<Record<string, unknown>>({});
 const emittedPrintUrl = ref<string | null>(null);
 const emittedReceiptRef = ref<string | null>(null);
 
-// Receipt emission (auto-filled from liquidation, requires explicit confirmation)
 const receiptForm = reactive({
     identificacion: '',
     periodo: '',
@@ -58,7 +121,6 @@ function fullRowName(row: Record<string, unknown>): string {
         .filter(Boolean);
 
     if (parts.length > 0) return parts.join(' ');
-
     return String(row.nombre ?? row.afiliado ?? row.afda_numeroidentificacion ?? '—');
 }
 
@@ -79,6 +141,17 @@ function handleFormaPagoChange(): void {
 const confirmations = ref<Record<string, unknown>[]>([]);
 const confirmDateStart = ref('');
 const confirmDateEnd = ref('');
+const confirmFilter = ref('');
+
+const filteredConfirmations = computed(() => {
+    const term = confirmFilter.value.trim().toLowerCase();
+    if (!term) return confirmations.value;
+    return confirmations.value.filter((row) => {
+        const refNum = String(row.rpen_consecutivo_recibo ?? row.numero_recibo ?? row.rpen_id ?? '').toLowerCase();
+        const name = fullRowName(row).toLowerCase();
+        return refNum.includes(term) || name.includes(term);
+    });
+});
 
 // Void receipt
 const voidForm = reactive({
@@ -91,9 +164,10 @@ const voidForm = reactive({
 
 async function searchPending(): Promise<void> {
     if (!pendingForm.document_number.trim() || !pendingForm.period) {
-        error.value = 'Ingresa cédula y periodo para consultar recaudo pendiente.';
+        error.value = 'Selecciona un afiliado (o digita su cédula) y un periodo para consultar.';
         return;
     }
+    suggestionsOpen.value = false;
     busy.value = true;
     error.value = null;
     liquidationResult.value = null;
@@ -133,7 +207,6 @@ async function liquidateRow(row: Record<string, unknown>): Promise<void> {
             plan: planId,
             ibc: ibcVal,
             admon: admonVal,
-            // Match `Pagos.html` L563: omit `dias` unless retiring so Samuel preserves exact SMMLV IBC
             dias: diasRetiro,
             fechaingreso: fechaIng,
             id: afdaId,
@@ -143,7 +216,6 @@ async function liquidateRow(row: Record<string, unknown>): Promise<void> {
         });
         liquidationResult.value = res.liquidation;
 
-        // Parse exact keys returned by `Afiliaciones/CalcularValorPago` (`Pagos.html` L572-612)
         const raw = (res.liquidation.result ?? res.liquidation) as Record<string, unknown>;
         const first = Array.isArray(raw) ? ((raw[0] ?? {}) as Record<string, unknown>) : raw;
         const totalCta = Number(first.v_cuenta ?? first.total_cta ?? first.valor_total ?? first.total ?? 0);
@@ -197,7 +269,6 @@ async function liquidateRow(row: Record<string, unknown>): Promise<void> {
             total_cta_sin_mensajeria: String(totalCta),
             total_cta_otros: '0',
             valor_total_cta: String(totalCta),
-            // Summary helpers for display
             _display_eps: String(vEps),
             _display_arl: String(vArl),
             _display_ccf: String(vCcf),
@@ -215,9 +286,9 @@ async function liquidateRow(row: Record<string, unknown>): Promise<void> {
         }
         receiptForm.identificacion = docNumber;
         receiptForm.periodo = pendingForm.period;
-        toast.success('Liquidación cargada y auto-rellenada en el formulario de recibo.');
+        toast.success('Liquidación cargada y lista en el formulario de recibo.');
     } catch (cause) {
-        error.value = cause instanceof ApiError ? cause.message : 'No se pudo liquidar en Samuel.';
+        error.value = cause instanceof ApiError ? cause.message : 'No se pudo liquidar el periodo.';
     } finally {
         busy.value = false;
     }
@@ -253,7 +324,7 @@ async function emitReceipt(): Promise<void> {
         emittedPrintUrl.value = typeof res.data.print_url === 'string' ? res.data.print_url : null;
         receiptForm.confirmed = false;
     } catch (cause) {
-        error.value = cause instanceof ApiError ? cause.message : 'Error al emitir recibo en Samuel.';
+        error.value = cause instanceof ApiError ? cause.message : 'Error al emitir recibo.';
     } finally {
         busy.value = false;
     }
@@ -277,7 +348,7 @@ async function loadConfirmations(): Promise<void> {
 }
 
 async function confirmOne(receiptNumber: string): Promise<void> {
-    if (!window.confirm(`¿Confirmas el recibo ${receiptNumber} en Samuel producción?`)) return;
+    if (!window.confirm(`¿Confirmas el recibo ${receiptNumber} en producción?`)) return;
     busy.value = true;
     try {
         const res = await samuelApi.confirmReceipt({
@@ -325,23 +396,43 @@ async function submitVoid(): Promise<void> {
             <AppAlert variant="danger" class="mb-0 small">{{ error }}</AppAlert>
         </div>
 
-        <!-- Lookup & Live Liquidation -->
+        <!-- 1. Lookup & Live Liquidation -->
         <div class="col-12 col-lg-7">
-            <div class="card border-0 shadow-sm h-100">
-                <div class="card-header bg-transparent fw-semibold small">
-                    <i class="bi bi-cash-coin text-primary me-1" />
-                    1. Consultar pendiente y Liquidar en vivo (Solo lectura)
-                </div>
-                <div class="card-body small">
+            <article class="cdh-card h-100">
+                <header class="cdh-card__header">
+                    <h3 class="cdh-card__title mb-0">1. Liquidación de Periodo</h3>
+                    <p class="cdh-card__subtitle mb-0">Busca por nombre o cédula y selecciona el periodo para liquidar al vuelo.</p>
+                </header>
+                <div class="cdh-card__body small">
                     <form class="row g-2 align-items-end mb-3" @submit.prevent="searchPending">
-                        <div class="col-12 col-sm-5">
-                            <label class="form-label mb-1">Cédula del afiliado</label>
-                            <input v-model="pendingForm.document_number" type="text" class="form-control form-control-sm" placeholder="Ej. 1020304050" />
+                        <div class="col-12 col-sm-5 position-relative">
+                            <label class="cdh-form-label">Afiliado (nombre o cédula)</label>
+                            <input
+                                v-model="pendingForm.document_number"
+                                type="search"
+                                class="form-control form-control-sm"
+                                placeholder="Escribe nombre o cédula…"
+                                autocomplete="off"
+                                @focus="suggestionsOpen = clientSuggestions.length > 0"
+                                @blur="hideSuggestionsDeferred"
+                            />
+                            <div v-if="suggestionsOpen && clientSuggestions.length > 0" class="recaudo-suggest shadow-sm">
+                                <button
+                                    v-for="item in clientSuggestions"
+                                    :key="item.id"
+                                    type="button"
+                                    class="recaudo-suggest__item"
+                                    @mousedown.prevent="pickClient(item)"
+                                >
+                                    <span class="fw-semibold text-truncate">{{ item.full_name }}</span>
+                                    <span class="cdh-mono text-body-secondary">{{ item.document_number }}</span>
+                                </button>
+                            </div>
                         </div>
                         <div class="col-12 col-sm-4">
-                            <label class="form-label mb-1">Periodo</label>
+                            <label class="cdh-form-label">Periodo</label>
                             <select v-model="pendingForm.period" class="form-select form-select-sm">
-                                <option value="">Seleccione...</option>
+                                <option value="">Seleccione…</option>
                                 <option v-for="p in periods" :key="p.id" :value="p.id">{{ p.label }}</option>
                             </select>
                         </div>
@@ -350,9 +441,9 @@ async function submitVoid(): Promise<void> {
                         </div>
                     </form>
 
-                    <div v-if="pendingRows.length > 0" class="table-responsive mb-2">
-                        <table class="table table-sm align-middle mb-0">
-                            <thead class="table-light">
+                    <div v-if="pendingRows.length > 0" class="cdh-table-wrap mb-2">
+                        <table class="cdh-table">
+                            <thead>
                                 <tr>
                                     <th>Afiliado</th>
                                     <th>IBC / Riesgo</th>
@@ -361,11 +452,11 @@ async function submitVoid(): Promise<void> {
                             </thead>
                             <tbody>
                                 <tr v-for="(r, idx) in pendingRows" :key="idx">
-                                    <td>
+                                    <td data-label="Afiliado">
                                         <div class="fw-semibold">{{ fullRowName(r) }}</div>
                                         <div class="text-body-secondary">{{ r.plan_nombre || '' }}</div>
                                     </td>
-                                    <td>
+                                    <td data-label="IBC / Riesgo">
                                         <div>IBC {{ r.afad_id_ibc || '—' }} · R{{ r.afad_riesgo_arl ?? '—' }}</div>
                                         <div class="d-flex align-items-center gap-2 mt-1">
                                             <label class="form-check-label d-inline-flex align-items-center gap-1">
@@ -384,9 +475,9 @@ async function submitVoid(): Promise<void> {
                                             />
                                         </div>
                                     </td>
-                                    <td class="text-end">
+                                    <td data-label="Acción" class="text-end">
                                         <button type="button" class="btn btn-sm btn-primary" :disabled="busy" @click="liquidateRow(r)">
-                                            Liquidar y auto-llenar
+                                            Liquidar
                                         </button>
                                     </td>
                                 </tr>
@@ -395,77 +486,74 @@ async function submitVoid(): Promise<void> {
                     </div>
 
                     <div v-if="liquidationResult" class="alert alert-info py-2 mb-0">
-                        <div class="fw-semibold mb-1">Desglose liquidado y cargado al formulario:</div>
+                        <div class="fw-semibold mb-1">Desglose liquidado y cargado al recibo:</div>
                         <div class="row g-1">
-                            <div class="col-6 col-sm-4">EPS: <strong>{{ liquidatedPayload._display_eps }}</strong></div>
-                            <div class="col-6 col-sm-4">ARL: <strong>{{ liquidatedPayload._display_arl }}</strong></div>
-                            <div class="col-6 col-sm-4">CCF: <strong>{{ liquidatedPayload._display_ccf }}</strong></div>
-                            <div class="col-6 col-sm-4">AFP: <strong>{{ liquidatedPayload._display_pension }}</strong></div>
-                            <div class="col-6 col-sm-4">Admin: <strong>{{ liquidatedPayload.total_admon }}</strong></div>
-                            <div class="col-6 col-sm-4">Total: <strong>{{ liquidatedPayload.total_cta }}</strong></div>
+                            <div class="col-6 col-sm-4">EPS: <strong>${{ Number(liquidatedPayload._display_eps || 0).toLocaleString('es-CO') }}</strong></div>
+                            <div class="col-6 col-sm-4">ARL: <strong>${{ Number(liquidatedPayload._display_arl || 0).toLocaleString('es-CO') }}</strong></div>
+                            <div class="col-6 col-sm-4">CCF: <strong>${{ Number(liquidatedPayload._display_ccf || 0).toLocaleString('es-CO') }}</strong></div>
+                            <div class="col-6 col-sm-4">AFP: <strong>${{ Number(liquidatedPayload._display_pension || 0).toLocaleString('es-CO') }}</strong></div>
+                            <div class="col-6 col-sm-4">Admin: <strong>${{ Number(liquidatedPayload.total_admon || 0).toLocaleString('es-CO') }}</strong></div>
+                            <div class="col-6 col-sm-4">Total: <strong>${{ Number(liquidatedPayload.total_cta || 0).toLocaleString('es-CO') }}</strong></div>
                         </div>
                     </div>
                 </div>
-            </div>
+            </article>
         </div>
 
-        <!-- Emit Receipt -->
+        <!-- 2. Emit Receipt -->
         <div class="col-12 col-lg-5">
-            <div class="card border-0 shadow-sm h-100">
-                <div class="card-header bg-transparent fw-semibold small d-flex justify-content-between align-items-center">
-                    <span>
-                        <i class="bi bi-receipt text-success me-1" />
-                        2. Emitir Recibo de Recaudo
+            <article class="cdh-card h-100">
+                <header class="cdh-card__header d-flex justify-content-between align-items-center">
+                    <h3 class="cdh-card__title mb-0">2. Emitir Recibo</h3>
+                    <span v-if="Object.keys(liquidatedPayload).length > 0" class="cdh-badge cdh-badge--info">
+                        Desglose listo
                     </span>
-                    <span v-if="Object.keys(liquidatedPayload).length > 0" class="badge text-bg-info">
-                        Desglose cargado
-                    </span>
-                </div>
-                <form class="card-body small" @submit.prevent="emitReceipt">
+                </header>
+                <form class="cdh-card__body small" @submit.prevent="emitReceipt">
                     <div class="row g-2 mb-2">
                         <div class="col-12 col-sm-6">
-                            <label class="form-label mb-1">Cédula *</label>
+                            <label class="cdh-form-label">Cédula *</label>
                             <input v-model="receiptForm.identificacion" type="text" class="form-control form-control-sm" required :disabled="!canOperate" />
                         </div>
                         <div class="col-12 col-sm-6">
-                            <label class="form-label mb-1">Periodo *</label>
+                            <label class="cdh-form-label">Periodo *</label>
                             <select v-model="receiptForm.periodo" class="form-select form-select-sm" required :disabled="!canOperate">
-                                <option value="">Seleccione...</option>
+                                <option value="">Seleccione…</option>
                                 <option v-for="p in periods" :key="p.id" :value="p.id">{{ p.label }}</option>
                             </select>
                         </div>
                         <div class="col-12 col-sm-6">
-                            <label class="form-label mb-1">Valor recaudo (COP) *</label>
+                            <label class="cdh-form-label">Valor recaudo (COP) *</label>
                             <input v-model="receiptForm.recaudo" type="number" min="0" class="form-control form-control-sm" required :disabled="!canOperate" />
                         </div>
                         <div class="col-12 col-sm-6">
-                            <label class="form-label mb-1">Fecha pago (máx. hoy) *</label>
+                            <label class="cdh-form-label">Fecha pago (máx. hoy) *</label>
                             <input v-model="receiptForm.fecha_pago" type="date" :max="todayIso" class="form-control form-control-sm" required :disabled="!canOperate" />
                         </div>
                         <div class="col-12 col-sm-6">
-                            <label class="form-label mb-1">Medio de pago *</label>
+                            <label class="cdh-form-label">Medio de pago *</label>
                             <select v-model="receiptForm.afad_id_forma_pago" class="form-select form-select-sm" :disabled="!canOperate" @change="handleFormaPagoChange">
                                 <option v-for="pm in paymentMethods" :key="pm.id" :value="pm.id">{{ pm.label }}</option>
                                 <option v-if="paymentMethods.length === 0" value="66">Efectivo</option>
                             </select>
                         </div>
                         <div class="col-12 col-sm-6">
-                            <label class="form-label mb-1">Referencia pago 1 *</label>
+                            <label class="cdh-form-label">Referencia pago 1 *</label>
                             <input v-model="receiptForm.referencia_pago_1" type="text" class="form-control form-control-sm" required :disabled="!canOperate" />
                         </div>
                         <div class="col-12 col-sm-6">
-                            <label class="form-label mb-1">Referencia pago 2 (Nequi / NA)</label>
+                            <label class="cdh-form-label">Referencia pago 2</label>
                             <input v-model="receiptForm.referencia_pago_2" type="text" class="form-control form-control-sm" :disabled="!canOperate" />
                         </div>
-                        <div class="col-12">
-                            <label class="form-label mb-1">Observación (máx. 200)</label>
+                        <div class="col-12 col-sm-6">
+                            <label class="cdh-form-label">Observación</label>
                             <input v-model="receiptForm.afda_observacion" type="text" maxlength="200" class="form-control form-control-sm" :disabled="!canOperate" />
                         </div>
                     </div>
                     <div v-if="canOperate" class="form-check mb-2">
                         <input id="confirm-rcpt" v-model="receiptForm.confirmed" class="form-check-input" type="checkbox" />
                         <label class="form-check-label fw-semibold text-danger-emphasis" for="confirm-rcpt">
-                            Confirmo emitir este recibo en Samuel producción.
+                            Confirmo emitir este recibo en producción.
                         </label>
                     </div>
                     <AppButton v-if="canOperate" type="submit" size="sm" class="w-100 w-sm-auto" :loading="busy" :disabled="!receiptForm.confirmed">
@@ -475,46 +563,50 @@ async function submitVoid(): Promise<void> {
                     <div v-if="emittedPrintUrl" class="alert alert-success mt-3 mb-0 d-flex flex-wrap align-items-center justify-content-between gap-2">
                         <span>Recibo <strong>#{{ emittedReceiptRef }}</strong> generado.</span>
                         <a :href="emittedPrintUrl" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-success">
-                            <i class="bi bi-printer me-1" />Imprimir recibo PDF
+                            <i class="bi bi-printer me-1" />Imprimir recibo
                         </a>
                     </div>
                 </form>
-            </div>
+            </article>
         </div>
 
-        <!-- Confirmations -->
+        <!-- 3. Confirmations -->
         <div class="col-12 col-lg-7">
-            <div class="card border-0 shadow-sm h-100">
-                <div class="card-header bg-transparent d-flex flex-wrap align-items-center justify-content-between gap-2 small">
-                    <span class="fw-semibold">
-                        <i class="bi bi-check2-circle text-info me-1" />
-                        3. Confirmación de Recibos
-                    </span>
+            <article class="cdh-card h-100">
+                <header class="cdh-card__header d-flex flex-wrap align-items-center justify-content-between gap-2">
+                    <h3 class="cdh-card__title mb-0">3. Confirmación de Recibos</h3>
                     <div class="d-flex flex-wrap gap-1 w-100 w-sm-auto">
-                        <input v-model="confirmDateStart" type="date" class="form-control form-control-sm flex-grow-1" style="min-width: 130px" />
-                        <input v-model="confirmDateEnd" type="date" class="form-control form-control-sm flex-grow-1" style="min-width: 130px" />
+                        <input v-model="confirmDateStart" type="date" class="form-control form-control-sm flex-grow-1" style="min-width: 125px" />
+                        <input v-model="confirmDateEnd" type="date" class="form-control form-control-sm flex-grow-1" style="min-width: 125px" />
                         <button type="button" class="btn btn-sm btn-outline-primary" :disabled="busy" @click="loadConfirmations">
-                            Consultar
+                            Cargar
                         </button>
                     </div>
-                </div>
-                <div class="card-body small">
-                    <div v-if="confirmations.length > 0" class="table-responsive" style="max-height: 240px">
-                        <table class="table table-sm mb-0">
+                </header>
+                <div class="cdh-card__body small">
+                    <input
+                        v-if="confirmations.length > 0"
+                        v-model="confirmFilter"
+                        type="search"
+                        class="form-control form-control-sm mb-2"
+                        placeholder="Filtrar recibos cargados por número o afiliado…"
+                    />
+                    <div v-if="filteredConfirmations.length > 0" class="cdh-table-wrap" style="max-height: 240px; overflow-y: auto">
+                        <table class="cdh-table">
                             <thead>
                                 <tr>
                                     <th>Recibo</th>
                                     <th>Afiliado</th>
                                     <th>Valor</th>
-                                    <th />
+                                    <th class="text-end">Acción</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                <tr v-for="(c, idx) in confirmations" :key="idx">
-                                    <td class="font-monospace">{{ c.rpen_consecutivo_recibo || c.numero_recibo || c.rpen_id || '—' }}</td>
-                                    <td>{{ fullRowName(c) }}</td>
-                                    <td>{{ c.rpen_valortotal_recibo || c.valor || c.total || '—' }}</td>
-                                    <td class="text-end">
+                                <tr v-for="(c, idx) in filteredConfirmations" :key="idx">
+                                    <td data-label="Recibo" class="cdh-mono">{{ c.rpen_consecutivo_recibo || c.numero_recibo || c.rpen_id || '—' }}</td>
+                                    <td data-label="Afiliado">{{ fullRowName(c) }}</td>
+                                    <td data-label="Valor">{{ c.rpen_valortotal_recibo || c.valor || c.total || '—' }}</td>
+                                    <td data-label="Acción" class="text-end">
                                         <div v-if="canOperate" class="d-inline-flex gap-1">
                                             <button
                                                 type="button"
@@ -526,7 +618,6 @@ async function submitVoid(): Promise<void> {
                                             <button
                                                 type="button"
                                                 class="btn btn-sm btn-outline-danger"
-                                                title="Cargar en formulario de anulación"
                                                 @click="prefillVoidFromRow(c)"
                                             >
                                                 Anular
@@ -538,52 +629,88 @@ async function submitVoid(): Promise<void> {
                         </table>
                     </div>
                     <p v-else class="text-body-secondary mb-0">
-                        Pulsa Consultar para cargar recibos pendientes de confirmación (hoy o por rango de fechas).
+                        Pulsa Cargar para consultar recibos pendientes de confirmación (hoy o por rango de fechas).
                     </p>
                 </div>
-            </div>
+            </article>
         </div>
 
-        <!-- Void Receipt -->
+        <!-- 4. Void Receipt -->
         <div class="col-12 col-lg-5">
-            <div class="card border-0 shadow-sm h-100">
-                <div class="card-header bg-transparent fw-semibold small text-danger">
-                    <i class="bi bi-x-octagon me-1" />
-                    4. Anular Recibo
-                </div>
-                <form class="card-body small" @submit.prevent="submitVoid">
+            <article class="cdh-card h-100 border-danger-subtle">
+                <header class="cdh-card__header">
+                    <h3 class="cdh-card__title mb-0 text-danger">4. Anular Recibo</h3>
+                </header>
+                <form class="cdh-card__body small" @submit.prevent="submitVoid">
                     <div class="row g-2 mb-2">
                         <div class="col-12 col-sm-6">
-                            <label class="form-label mb-1">ID Recibo *</label>
+                            <label class="cdh-form-label">ID Recibo *</label>
                             <input v-model="voidForm.id_recibo" type="text" class="form-control form-control-sm" required :disabled="!canOperate" />
                         </div>
                         <div class="col-12 col-sm-6">
-                            <label class="form-label mb-1">Número Recibo *</label>
+                            <label class="cdh-form-label">Número Recibo *</label>
                             <input v-model="voidForm.numero_recibo" type="text" class="form-control form-control-sm" required :disabled="!canOperate" />
                         </div>
                         <div class="col-12">
-                            <label class="form-label mb-1">Motivo (Samuel tipo=20) *</label>
+                            <label class="cdh-form-label">Motivo de anulación *</label>
                             <select v-model="voidForm.motivo_anulacion" class="form-select form-select-sm" required :disabled="!canOperate">
-                                <option value="">Seleccione motivo...</option>
+                                <option value="">Seleccione motivo…</option>
                                 <option v-for="m in voidReasons" :key="m.id" :value="m.id">{{ m.label }}</option>
                             </select>
                         </div>
                         <div class="col-12">
-                            <label class="form-label mb-1">Observación *</label>
+                            <label class="cdh-form-label">Observación *</label>
                             <input v-model="voidForm.motivo_observacion" type="text" maxlength="200" class="form-control form-control-sm" required :disabled="!canOperate" />
                         </div>
                     </div>
                     <div v-if="canOperate" class="form-check mb-2">
                         <input id="confirm-void" v-model="voidForm.confirmed" class="form-check-input" type="checkbox" />
                         <label class="form-check-label fw-semibold text-danger" for="confirm-void">
-                            Confirmo anular este recibo en Samuel producción.
+                            Confirmo anular este recibo en producción.
                         </label>
                     </div>
                     <AppButton v-if="canOperate" type="submit" size="sm" variant="danger" class="w-100 w-sm-auto" :loading="busy" :disabled="!voidForm.confirmed">
                         Anular recibo
                     </AppButton>
                 </form>
-            </div>
+            </article>
         </div>
     </div>
 </template>
+
+<style scoped>
+.recaudo-suggest {
+    position: absolute;
+    left: 0.25rem;
+    right: 0.25rem;
+    top: calc(100% + 2px);
+    z-index: 1050;
+    background: var(--cdh-surface, #fff);
+    border: 1px solid var(--cdh-border, #e2e8f0);
+    border-radius: 0.5rem;
+    max-height: 220px;
+    overflow-y: auto;
+}
+
+.recaudo-suggest__item {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    padding: 0.45rem 0.65rem;
+    text-align: left;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    border-bottom: 1px solid var(--cdh-border, #f1f5f9);
+    cursor: pointer;
+}
+
+.recaudo-suggest__item:last-child {
+    border-bottom: 0;
+}
+
+.recaudo-suggest__item:hover {
+    background: var(--cdh-surface-subtle, #f8fafc);
+}
+</style>

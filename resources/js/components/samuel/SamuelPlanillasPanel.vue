@@ -331,24 +331,24 @@ async function runDeletePlanilla(): Promise<void> {
 <template>
     <div class="row g-3">
         <div class="col-12">
-            <div class="card border-0 shadow-sm">
-                <div class="card-body py-2 px-3 d-flex flex-wrap align-items-center justify-content-between gap-2 small">
+            <article class="cdh-card">
+                <div class="cdh-card__body py-2 px-3 d-flex flex-wrap align-items-center justify-content-between gap-2 small">
                     <div class="d-flex flex-wrap align-items-center gap-1">
-                        <span class="badge text-bg-primary p-2">1. Afiliación</span>
-                        <i class="bi bi-arrow-right text-body-secondary" />
-                        <span class="badge text-bg-primary p-2">2. Recaudo</span>
-                        <i class="bi bi-arrow-right text-body-secondary" />
-                        <span class="badge text-bg-warning p-2">3. Confirmación</span>
-                        <i class="bi bi-arrow-right text-body-secondary" />
-                        <span class="badge text-bg-success p-2">4. Plano PILA + ARUS/SIMPLE</span>
-                        <i class="bi bi-arrow-right text-body-secondary" />
-                        <span class="badge text-bg-dark p-2">5. Reportar y PSE</span>
+                        <span class="cdh-badge cdh-badge--info">1. Afiliación</span>
+                        <i class="bi bi-chevron-right text-body-secondary" aria-hidden="true" />
+                        <span class="cdh-badge cdh-badge--info">2. Recaudo</span>
+                        <i class="bi bi-chevron-right text-body-secondary" aria-hidden="true" />
+                        <span class="cdh-badge cdh-badge--warning">3. Confirmación</span>
+                        <i class="bi bi-chevron-right text-body-secondary" aria-hidden="true" />
+                        <span class="cdh-badge cdh-badge--success">4. Plano PILA + ARUS/SIMPLE</span>
+                        <i class="bi bi-chevron-right text-body-secondary" aria-hidden="true" />
+                        <span class="cdh-badge cdh-badge--neutral">5. Reportar y PSE</span>
                     </div>
-                    <RouterLink :to="{ name: 'planillas' }" class="btn btn-sm btn-outline-primary">
-                        Planillas en Consultora DH →
+                    <RouterLink :to="{ name: 'planillas' }" class="cdh-btn cdh-btn--secondary btn btn-sm">
+                        Ver Planillas DH →
                     </RouterLink>
                 </div>
-            </div>
+            </article>
         </div>
 
         <div v-if="error" class="col-12">
@@ -357,12 +357,11 @@ async function runDeletePlanilla(): Promise<void> {
 
         <!-- Eligible Affiliates + Generate Flat File -->
         <div class="col-12">
-            <div class="card border-0 shadow-sm">
-                <div class="card-header bg-transparent fw-semibold small">
-                    <i class="bi bi-file-earmark-spreadsheet text-primary me-1" />
-                    1. Consultar Afiliados Listos y Generar Plano PILA
-                </div>
-                <div class="card-body small">
+            <article class="cdh-card">
+                <header class="cdh-card__header">
+                    <h3 class="cdh-card__title mb-0">1. Afiliados Listos y Generación de Plano PILA</h3>
+                </header>
+                <div class="cdh-card__body small">
                     <form class="row g-2 align-items-end mb-3" @submit.prevent="searchEligible">
                         <div class="col-12 col-md-4">
                             <label class="form-label mb-1">Empresa Planilla *</label>
@@ -472,17 +471,14 @@ async function runDeletePlanilla(): Promise<void> {
                         Selecciona empresa, periodo y tipo de planilla para ver los afiliados con recaudo listo.
                     </p>
                 </div>
-            </div>
+            </article>
         </div>
 
         <!-- Pending Report / Pending Pay -->
         <div class="col-12 col-lg-7">
-            <div class="card border-0 shadow-sm h-100">
-                <div class="card-header bg-transparent d-flex flex-wrap align-items-center justify-content-between gap-2 small">
-                    <span class="fw-semibold">
-                        <i class="bi bi-cloud-check text-success me-1" />
-                        2. Planillas en Samuel (Reportar / Pagar)
-                    </span>
+            <article class="cdh-card h-100">
+                <header class="cdh-card__header d-flex flex-wrap align-items-center justify-content-between gap-2">
+                    <h3 class="cdh-card__title mb-0">2. Planillas Generadas (Reportar / Pagar)</h3>
                     <div class="btn-group btn-group-sm">
                         <button
                             type="button"
@@ -503,10 +499,10 @@ async function runDeletePlanilla(): Promise<void> {
                             Por Pagar (A)
                         </button>
                     </div>
-                </div>
-                <div class="card-body small">
-                    <div v-if="planillasList.length > 0" class="table-responsive" style="max-height: 280px">
-                        <table class="table table-sm align-middle mb-0">
+                </header>
+                <div class="cdh-card__body small">
+                    <div v-if="planillasList.length > 0" class="cdh-table-wrap" style="max-height: 280px; overflow-y: auto">
+                        <table class="cdh-table">
                             <thead>
                                 <tr>
                                     <th>Archivo / ID</th>
@@ -517,13 +513,13 @@ async function runDeletePlanilla(): Promise<void> {
                             </thead>
                             <tbody>
                                 <tr v-for="(p, idx) in planillasList" :key="idx">
-                                    <td class="font-monospace">
+                                    <td data-label="Archivo / ID" class="cdh-mono">
                                         <div>{{ p.plpa_nombre_archivo_planilla || p.plpa_id || '—' }}</div>
                                         <div v-if="p.operador" class="text-body-secondary">{{ p.operador }} · {{ p.cantidad ?? 0 }} afil.</div>
                                     </td>
-                                    <td>{{ p.emus_nombre || p.empresa || '—' }}</td>
-                                    <td>{{ p.plpa_valor_planilla ? Number(p.plpa_valor_planilla).toLocaleString('es-CO') : (p.totales || p.valor || '—') }}</td>
-                                    <td class="text-end">
+                                    <td data-label="Empresa">{{ p.emus_nombre || p.empresa || '—' }}</td>
+                                    <td data-label="Valor">{{ p.plpa_valor_planilla ? Number(p.plpa_valor_planilla).toLocaleString('es-CO') : (p.totales || p.valor || '—') }}</td>
+                                    <td data-label="Acciones" class="text-end">
                                         <div v-if="canOperate" class="d-inline-flex flex-wrap gap-1 justify-content-end">
                                             <a
                                                 v-if="flatFileDownloadUrl(p.plpa_nombre_archivo_planilla)"
@@ -571,68 +567,66 @@ async function runDeletePlanilla(): Promise<void> {
                             <i class="bi bi-box-arrow-up-right me-1" />Abrir Pasarela PSE
                         </a>
                     </div>
-                    <p v-else class="text-body-secondary mb-0">
-                        Pulsa "Por Reportar (P)" o "Por Pagar (A)" para consultar planillas actuales en Samuel.
+                    <p v-else-if="planillasList.length === 0" class="text-body-secondary mb-0">
+                        Pulsa "Por Reportar (P)" o "Por Pagar (A)" para consultar planillas actuales.
                     </p>
                 </div>
-            </div>
+            </article>
         </div>
 
         <!-- Transfer Sync & Safe Delete -->
-        <div class="col-12 col-lg-5">
-            <div class="card border-0 shadow-sm mb-3">
-                <div class="card-header bg-transparent fw-semibold small">
-                    <i class="bi bi-bank text-primary me-1" />
-                    3. Registrar Pago PSE / Vincular con Planilla DH
-                </div>
-                <form class="card-body small" @submit.prevent="submitTransfer">
+        <div class="col-12 col-lg-5 d-flex flex-column gap-3">
+            <article class="cdh-card">
+                <header class="cdh-card__header">
+                    <h3 class="cdh-card__title mb-0">3. Registrar Pago PSE / Vincular Planilla</h3>
+                </header>
+                <form class="cdh-card__body small" @submit.prevent="submitTransfer">
                     <div class="row g-2 mb-2">
                         <div class="col-12 col-sm-6">
-                            <label class="form-label mb-1">ID Planilla Samuel *</label>
+                            <label class="cdh-form-label">ID Planilla *</label>
                             <input v-model="transferForm.idplanilla" type="text" class="form-control form-control-sm" required :disabled="!canOperate" />
                         </div>
                         <div class="col-12 col-sm-6">
-                            <label class="form-label mb-1">No. Transferencia PSE *</label>
+                            <label class="cdh-form-label">No. Transferencia PSE *</label>
                             <input v-model="transferForm.idtranferencia" type="text" class="form-control form-control-sm" required :disabled="!canOperate" />
                         </div>
                         <div class="col-12 col-sm-6">
-                            <label class="form-label mb-1">No. Planilla (opcional)</label>
+                            <label class="cdh-form-label">No. Planilla (opcional)</label>
                             <input v-model="transferForm.numeroplanilla" type="text" class="form-control form-control-sm" :disabled="!canOperate" />
                         </div>
                         <div class="col-12 col-sm-6">
-                            <label class="form-label mb-1">ID Planilla DH (vincular)</label>
+                            <label class="cdh-form-label">ID Planilla DH (vincular)</label>
                             <input v-model="transferForm.local_sheet_id" type="number" min="1" class="form-control form-control-sm" :disabled="!canOperate" />
                         </div>
                     </div>
                     <div v-if="canOperate" class="form-check mb-2">
                         <input id="confirm-trf" v-model="transferForm.confirmed" class="form-check-input" type="checkbox" />
                         <label class="form-check-label fw-semibold text-danger-emphasis" for="confirm-trf">
-                            Confirmo registrar esta transferencia en Samuel producción.
+                            Confirmo registrar esta transferencia en producción.
                         </label>
                     </div>
                     <AppButton v-if="canOperate" type="submit" size="sm" class="w-100 w-sm-auto" :loading="busy" :disabled="!transferForm.confirmed">
                         Registrar y vincular
                     </AppButton>
                 </form>
-            </div>
+            </article>
 
-            <div v-if="canManage" class="card border-danger-subtle shadow-sm">
-                <div class="card-header bg-transparent fw-semibold small text-danger">
-                    <i class="bi bi-trash me-1" />
-                    4. Eliminar Planilla (Solo Admin)
-                </div>
-                <form class="card-body small" @submit.prevent="runDeletePlanilla">
+            <article v-if="canManage" class="cdh-card border-danger-subtle">
+                <header class="cdh-card__header">
+                    <h3 class="cdh-card__title mb-0 text-danger">4. Eliminar Planilla (Solo Admin)</h3>
+                </header>
+                <form class="cdh-card__body small" @submit.prevent="runDeletePlanilla">
                     <p class="text-body-secondary mb-2">
-                        Consulta primero los afiliados (`rpded_id[]`) vinculados al archivo para desmarcar o desvincular antes de eliminar en Samuel.
+                        Consulta primero los afiliados vinculados al archivo para desvincularlos antes de eliminar.
                     </p>
                     <div class="input-group input-group-sm mb-2">
-                        <input v-model="deleteFileName" type="text" class="form-control" placeholder="Nombre archivo (plpa_nombre_archivo_planilla)" required />
+                        <input v-model="deleteFileName" type="text" class="form-control" placeholder="Nombre del archivo de planilla" required />
                         <button type="button" class="btn btn-outline-secondary" :disabled="loadingDeleteItems || !deleteFileName.trim()" @click="loadDeleteItems">
-                            {{ loadingDeleteItems ? '...' : 'Ver afiliados' }}
+                            {{ loadingDeleteItems ? '…' : 'Ver afiliados' }}
                         </button>
                     </div>
                     <div v-if="deleteItems.length > 0" class="border rounded p-2 mb-2" style="max-height: 150px; overflow-y: auto">
-                        <div class="fw-semibold mb-1">Afiliados en planilla ({{ selectedDeleteIds.length }}/{{ deleteItems.length }} seleccionados):</div>
+                        <div class="fw-semibold mb-1">Afiliados en planilla ({{ selectedDeleteIds.length }}/{{ deleteItems.length }}):</div>
                         <div v-for="(item, idx) in deleteItems" :key="idx" class="form-check">
                             <input
                                 :id="`del-rpded-${idx}`"
@@ -642,7 +636,7 @@ async function runDeletePlanilla(): Promise<void> {
                                 @change="toggleDeleteId(String(item.rpded_id ?? ''))"
                             />
                             <label class="form-check-label" :for="`del-rpded-${idx}`">
-                                <span class="font-monospace">{{ item.rpded_numeroidentificacion_afiliado }}</span> —
+                                <span class="cdh-mono">{{ item.rpded_numeroidentificacion_afiliado }}</span> —
                                 {{ item.rpded_primernombre_afiliado }} {{ item.rpded_primerapellido_afiliado }}
                             </label>
                         </div>
@@ -650,14 +644,14 @@ async function runDeletePlanilla(): Promise<void> {
                     <div class="form-check mb-2">
                         <input id="confirm-del-pln" v-model="confirmDelete" class="form-check-input" type="checkbox" />
                         <label class="form-check-label fw-semibold text-danger" for="confirm-del-pln">
-                            Confirmo desvincular/eliminar esta planilla en Samuel producción.
+                            Confirmo desvincular y eliminar esta planilla en producción.
                         </label>
                     </div>
                     <AppButton type="submit" size="sm" variant="danger" class="w-100 w-sm-auto" :loading="busy" :disabled="!confirmDelete">
                         Eliminar planilla
                     </AppButton>
                 </form>
-            </div>
+            </article>
         </div>
     </div>
 </template>

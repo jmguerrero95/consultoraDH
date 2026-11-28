@@ -167,12 +167,13 @@ final class SamuelAlignmentService
 
             $this->upsertClientMapping($client, $docDigits, $entry['status'], $row, $actor, $now);
 
-            if ($this->enrichProfileNonDestructively($client, $row, $actor)) {
+            $isActiveInSamuel = $entry['status'] === 'AFILIADO';
+            if ($this->enrichProfileNonDestructively($client, $row, $actor, $isActiveInSamuel)) {
                 $profilesEnriched++;
             }
 
             // Only synchronize live assignments & affiliations for ACTIVE Samuel affiliates (estado=55)
-            if ($syncOperations && $entry['status'] === 'AFILIADO') {
+            if ($syncOperations && $isActiveInSamuel) {
                 $companyId = $this->resolveOrCreateCompanyForRow($row, $companyMap, $companiesCreated, $actor, $now);
                 $assignmentId = null;
 
@@ -209,7 +210,7 @@ final class SamuelAlignmentService
                 $localByDigits[$docDigits] = $client;
 
                 $this->upsertClientMapping($client, $docDigits, 'AFILIADO', $row, $actor, $now);
-                if ($this->enrichProfileNonDestructively($client, $row, $actor)) {
+                if ($this->enrichProfileNonDestructively($client, $row, $actor, true)) {
                     $profilesEnriched++;
                 }
 
@@ -747,7 +748,25 @@ final class SamuelAlignmentService
 
         foreach ($targets as $t) {
             $typeVal = $t['type']->value;
-            if (! $t['enabled'] || in_array($t['samuel_id'], $sentinels, true)) {
+            if (! $t['enabled']) {
+                // Samuel is source of truth for active affiliates: close stale local open affiliations for disabled subsystems
+                $staleOpen = ClientAffiliation::query()
+                    ->where('client_id', $client->id)
+                    ->where('type', $t['type'])
+                    ->whereNull('ended_on')
+                    ->get();
+                foreach ($staleOpen as $old) {
+                    $closeDate = $old->started_on !== null && $old->started_on->gt($startDate)
+                        ? $old->started_on->format('Y-m-d')
+                        : $startDate;
+                    $old->update(['ended_on' => $closeDate, 'ended_on_precision' => 'day']);
+                    $changed++;
+                }
+
+                continue;
+            }
+
+            if (in_array($t['samuel_id'], $sentinels, true)) {
                 continue;
             }
 
@@ -1070,29 +1089,32 @@ final class SamuelAlignmentService
     }
 
     /**
+     * Synchronize Client & ClientPilaProfile from Samuel.
+     *
+     * When `$authoritative` is true (`AFILIADO`, estado=55), Samuel's non-empty values act as
+     * source of truth so stale legacy DH data (old addresses, phones, emails, IBC, flags) never
+     * drifts. For retired/pre-affiliated records, existing DH values are preserved except subsystem
+     * enabled flags (`eps_enabled`/`afp_enabled`/`ccf_enabled`) which always reflect reality.
+     *
      * @param  array<string, mixed>  $row
      */
-    private function enrichProfileNonDestructively(Client $client, array $row, ?User $actor): bool
+    private function enrichProfileNonDestructively(Client $client, array $row, ?User $actor, bool $authoritative = false): bool
     {
-        // Fill blank contact fields on the base Client record without overwriting existing values
         $baseUpdates = [];
-        if (blank($client->phone)) {
-            $cell = $this->nonEmptyDigits($row['afda_celular'] ?? $row['afda_telefono'] ?? null);
-            if ($cell !== null) {
-                $baseUpdates['phone'] = $cell;
-            }
+        $cell = $this->nonEmptyDigits($row['afda_celular'] ?? $row['afda_telefono'] ?? null);
+        if ($cell !== null && ($authoritative || blank($client->phone)) && SamuelPayloadSanitizer::sanitizeDigits($client->phone) !== $cell) {
+            $baseUpdates['phone'] = $cell;
         }
-        if (blank($client->address)) {
-            $addr = $this->nonEmptyString($row['afda_direccion'] ?? null);
-            if ($addr !== null) {
-                $baseUpdates['address'] = $addr;
-            }
+        $addr = $this->nonEmptyString($row['afda_direccion'] ?? null);
+        if ($addr !== null && ($authoritative || blank($client->address))
+            && mb_strtoupper(SamuelPayloadSanitizer::sanitizeAddress($client->address)) !== mb_strtoupper(SamuelPayloadSanitizer::sanitizeAddress($addr))) {
+            $baseUpdates['address'] = $addr;
         }
-        if (blank($client->email)) {
-            $mail = $this->nonEmptyString($row['afda_email'] ?? null);
-            if ($mail !== null && filter_var($mail, FILTER_VALIDATE_EMAIL)) {
-                $baseUpdates['email'] = $mail;
-            }
+        $mail = $this->nonEmptyString($row['afda_email'] ?? $row['afda_correo'] ?? null);
+        if ($mail !== null && filter_var($mail, FILTER_VALIDATE_EMAIL)
+            && ($authoritative || blank($client->email))
+            && mb_strtolower(trim((string) $client->email)) !== mb_strtolower($mail)) {
+            $baseUpdates['email'] = $mail;
         }
         if ($baseUpdates !== []) {
             $client->update($baseUpdates);
@@ -1156,13 +1178,29 @@ final class SamuelAlignmentService
                 continue;
             }
             $current = $existing->getAttribute($field);
-            if ($current === null || $current === '') {
+            $currentComparable = $current instanceof Carbon ? $current->format('Y-m-d') : $current;
+            if ($authoritative) {
+                if ((string) $currentComparable !== (string) $value) {
+                    $updates[$field] = $value;
+                }
+            } elseif ($current === null || $current === '') {
                 $updates[$field] = $value;
             }
         }
 
+        // Always keep subsystem enabled flags aligned with Samuel so disabled AFP/EPS/CCF never trigger false warnings
+        if ($epsFlag !== null && $existing->eps_enabled !== $epsFlag) {
+            $updates['eps_enabled'] = $epsFlag;
+        }
+        if ($afpFlag !== null && $existing->afp_enabled !== $afpFlag) {
+            $updates['afp_enabled'] = $afpFlag;
+        }
+        if ($ccfFlag !== null && $existing->ccf_enabled !== $ccfFlag) {
+            $updates['ccf_enabled'] = $ccfFlag;
+        }
+
         if ($updates === []) {
-            return false;
+            return $baseUpdates !== [];
         }
 
         $updates['updated_by'] = $actor?->id;

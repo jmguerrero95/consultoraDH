@@ -103,6 +103,7 @@ export interface SamuelLookupPayload {
             uploaded_count: number;
             total_slots: number;
             slots: { cc: boolean; eps: boolean; arl: boolean; ccf: boolean; afp: boolean };
+            preview_urls?: Record<string, string | null>;
             arl_sent: boolean;
         };
         receipts_count: number;
@@ -255,10 +256,30 @@ export const samuelApi = {
         });
     },
 
-    clientQueue(params?: { search?: string; filter?: string }): Promise<{ clients: SamuelClientQueueItem[] }> {
+    clientQueue(
+        params?: { search?: string; filter?: string; limit?: number },
+        signal?: AbortSignal,
+    ): Promise<{ clients: SamuelClientQueueItem[]; total_matching?: number }> {
         return request('GET', '/api/samuel/clients', {
-            query: { search: params?.search, filter: params?.filter },
+            query: { search: params?.search, filter: params?.filter, limit: params?.limit },
+            signal,
         });
+    },
+
+    registerClient(payload: Record<string, unknown>): Promise<{
+        message: string;
+        client: { id: number; document_type: string; document_number: string; full_name: string };
+        affiliation?: Record<string, unknown> | null;
+    }> {
+        return request('POST', '/api/samuel/clients/register', { body: payload });
+    },
+
+    localDocumentPreviewUrl(clientId: number, documentId: number): string {
+        return `/api/samuel/clients/${clientId}/documents/${documentId}/preview`;
+    },
+
+    samuelDocumentPreviewUrl(documentNumber: string, slot: 'cc' | 'eps' | 'arl' | 'ccf' | 'afp' | 'docu'): string {
+        return `/api/samuel/documents/${encodeURIComponent(documentNumber)}/${slot}/preview`;
     },
 
     showClientProfile(clientId: number): Promise<{

@@ -27,9 +27,12 @@ use App\Services\Samuel\SamuelPaymentService;
 use App\Services\Samuel\SamuelPlanillaService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use InvalidArgumentException;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
  * REST endpoints for the Samuel Empresarial integration module.
@@ -221,9 +224,10 @@ final class SamuelController extends Controller
         }
 
         $totalMatching = $allMapped->count();
+        $limit = max(1, min(100, (int) $request->integer('limit', 100)));
 
         return response()->json([
-            'clients' => $allMapped->take(100)->values()->all(),
+            'clients' => $allMapped->take($limit)->values()->all(),
             'total_matching' => $totalMatching,
         ]);
     }
@@ -784,6 +788,194 @@ final class SamuelController extends Controller
             ->all();
 
         return response()->json(['documents' => $docs]);
+    }
+
+    /**
+     * Inline PDF/image preview for a local Consultora DH client document (strictly scoped to the client).
+     */
+    public function previewLocalDocument(Client $client, ClientDocument $document): StreamedResponse
+    {
+        if ($document->client_id !== $client->id || $document->archived_at !== null) {
+            abort(404);
+        }
+
+        $disk = Storage::disk('documents');
+        if (! $disk->exists($document->stored_path)) {
+            abort(404);
+        }
+
+        $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', (string) ($document->original_name ?: 'documento.pdf')) ?: 'documento.pdf';
+        $mime = (string) ($document->mime_type ?: 'application/pdf');
+
+        return response()->stream(function () use ($disk, $document): void {
+            $stream = $disk->readStream($document->stored_path);
+            if (is_resource($stream)) {
+                fpassthru($stream);
+                fclose($stream);
+            }
+        }, 200, [
+            'Content-Type' => $mime,
+            'Content-Disposition' => 'inline; filename="'.$safeName.'"',
+            'X-Content-Type-Options' => 'nosniff',
+            'Cache-Control' => 'private, max-age=300',
+        ]);
+    }
+
+    /**
+     * Secure HTTPS inline PDF preview proxy for Samuel's remote support PDFs
+     * (`PrySamuelOperativo/Public/DocuAfi/{aliada}/{doc}/{PREFIX}{doc}.pdf`).
+     */
+    public function previewSamuelDocument(Request $request, string $documentNumber, string $slot): Response|JsonResponse
+    {
+        $digits = SamuelPayloadSanitizer::sanitizeDigits($documentNumber);
+        $slotKey = strtolower(trim($slot));
+        $prefixMap = [
+            'cc' => 'CC',
+            'eps' => 'EPS',
+            'arl' => 'ARL',
+            'ccf' => 'CCF',
+            'afp' => 'AFP',
+            'docu' => 'Docu_',
+        ];
+
+        if ($digits === '' || ! isset($prefixMap[$slotKey])) {
+            return response()->json(['message' => 'Parámetros de soporte inválidos.'], 422);
+        }
+
+        try {
+            $session = $this->client->authenticate(false, $request->user());
+        } catch (SamuelException $e) {
+            return response()->json(['message' => $e->getMessage()], 502);
+        }
+
+        $prefix = $prefixMap[$slotKey];
+        $relativePath = sprintf(
+            'PrySamuelOperativo/Public/DocuAfi/%d/%s/%s%s.pdf',
+            $session->aliadaId,
+            $digits,
+            $prefix,
+            $digits,
+        );
+
+        $file = $this->client->fetchBinary($relativePath, $request->user(), 'documents.preview.'.$slotKey);
+        if ($file === null && $slotKey === 'cc') {
+            $fallbackPath = sprintf(
+                'PrySamuelOperativo/Public/DocuAfi/%d/%s/Docu_%s.pdf',
+                $session->aliadaId,
+                $digits,
+                $digits,
+            );
+            $file = $this->client->fetchBinary($fallbackPath, $request->user(), 'documents.preview.cc_fallback');
+        }
+
+        if ($file === null) {
+            return response()->json([
+                'message' => 'El soporte PDF no se encuentra disponible en Samuel para este afiliado. Puedes subirlo desde Consultora DH.',
+            ], 404);
+        }
+
+        return response($file['contents'], 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => sprintf('inline; filename="%s%s.pdf"', $prefix, $digits),
+            'X-Content-Type-Options' => 'nosniff',
+            'Cache-Control' => 'private, max-age=300',
+        ]);
+    }
+
+    /**
+     * Unified new-client registration from Samuel Hub (creates Client + PILA Profile +
+     * Company Assignment + SS Affiliations in one transaction, and optionally submits to Samuel).
+     */
+    public function registerClient(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'document_type' => ['required', 'string', 'max:16'],
+            'document_number' => ['required', 'string', 'min:4', 'max:32'],
+            'first_name' => ['required', 'string', 'max:80'],
+            'second_name' => ['nullable', 'string', 'max:80'],
+            'first_last_name' => ['required', 'string', 'max:80'],
+            'second_last_name' => ['nullable', 'string', 'max:80'],
+            'email' => ['nullable', 'email', 'max:255'],
+            'phone' => ['required', 'string', 'min:7', 'max:30'],
+            'landline_phone' => ['nullable', 'string', 'max:30'],
+            'address' => ['required', 'string', 'max:255'],
+            'neighborhood' => ['nullable', 'string', 'max:120'],
+            'birth_date' => ['required', 'date'],
+            'document_expedition_date' => ['required', 'date'],
+            'sex_code' => ['required', 'string', 'max:16'],
+            'department_code' => ['required', 'string', 'max:20'],
+            'city_code' => ['required', 'string', 'max:20'],
+            'samuel_plan_id' => ['required', 'integer', 'min:1'],
+            'samuel_planilla_company_id' => ['required', 'integer', 'min:1'],
+            'samuel_client_tercero_id' => ['nullable', 'integer', 'min:1'],
+            'samuel_advisor_tercero_id' => ['nullable', 'integer', 'min:1'],
+            'arl_risk_class' => ['required', 'integer', 'min:0', 'max:5'],
+            'pila_cotizante_type' => ['required', 'string', 'max:10'],
+            'pila_subtipo_cotizante' => ['required', 'string', 'max:10'],
+            'ibc_cop' => ['required', 'integer', 'min:0', 'max:100000000'],
+            'admin_fee_cop' => ['required', 'integer', 'min:0', 'max:50000000'],
+            'billing_period_type' => ['nullable', 'string', 'max:16'],
+            'eps_enabled' => ['nullable', 'boolean'],
+            'afp_enabled' => ['nullable', 'boolean'],
+            'ccf_enabled' => ['nullable', 'boolean'],
+            'samuel_eps_id' => ['nullable', 'string', 'max:32'],
+            'samuel_afp_id' => ['nullable', 'string', 'max:32'],
+            'samuel_ccf_id' => ['nullable', 'string', 'max:32'],
+            'emergency_contact_name' => ['nullable', 'string', 'max:150'],
+            'emergency_contact_phone' => ['nullable', 'string', 'max:30'],
+            'emergency_contact_cell' => ['nullable', 'string', 'max:30'],
+            'job_title' => ['nullable', 'string', 'max:150'],
+            'notes' => ['nullable', 'string', 'max:200'],
+            'start_date' => ['nullable', 'date'],
+            'affiliate_in_samuel' => ['nullable', 'boolean'],
+            'confirmed' => ['nullable', 'boolean'],
+            'affiliation_fee_cop' => ['nullable', 'integer', 'min:0'],
+            'payment_method_id' => ['nullable', 'string', 'max:16'],
+            'payment_reference' => ['nullable', 'string', 'max:120'],
+        ]);
+
+        $wantsSamuel = (bool) ($validated['affiliate_in_samuel'] ?? false);
+        if ($wantsSamuel && ! ((bool) ($validated['confirmed'] ?? false))) {
+            return response()->json(['message' => 'Debes confirmar explícitamente el envío a Samuel producción.'], 422);
+        }
+
+        try {
+            $client = $this->lookup->registerCompleteClient($validated, $request->user());
+            $affiliationResult = null;
+
+            if ($wantsSamuel) {
+                $affiliationResult = $this->affiliations->submitAffiliation(
+                    localClient: $client,
+                    input: [
+                        'op' => 'G',
+                        'start_date' => $validated['start_date'] ?? now()->format('Y-m-d'),
+                        'affiliation_fee_cop' => $validated['affiliation_fee_cop'] ?? 0,
+                        'payment_method_id' => $validated['payment_method_id'] ?? '66',
+                        'payment_reference' => $validated['payment_reference'] ?? null,
+                        'samuel_eps_id' => $validated['samuel_eps_id'] ?? null,
+                        'samuel_afp_id' => $validated['samuel_afp_id'] ?? null,
+                        'samuel_ccf_id' => $validated['samuel_ccf_id'] ?? null,
+                    ],
+                    actor: $request->user(),
+                    idempotencyKey: 'reg-aff-'.$client->id.'-'.Str::uuid(),
+                );
+            }
+
+            return response()->json([
+                'message' => $wantsSamuel
+                    ? 'Cliente registrado en Consultora DH y afiliado en Samuel Empresarial.'
+                    : 'Cliente y perfil PILA registrados en Consultora DH.',
+                'client' => [
+                    'id' => $client->id,
+                    'document_type' => $client->document_type->value,
+                    'document_number' => $client->document_number,
+                    'full_name' => $client->fullName(),
+                ],
+                'affiliation' => $affiliationResult,
+            ], 201);
+        } catch (SamuelException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
     }
 
     public function uploadDocuments(Request $request, Client $client): JsonResponse

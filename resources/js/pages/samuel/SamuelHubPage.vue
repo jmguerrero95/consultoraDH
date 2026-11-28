@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 
 import SamuelAffiliationActions from '@/components/samuel/SamuelAffiliationActions.vue';
@@ -7,10 +7,13 @@ import SamuelContextualHelp, { type SamuelSectionKey } from '@/components/samuel
 import SamuelIncapacidadesPanel from '@/components/samuel/SamuelIncapacidadesPanel.vue';
 import SamuelPlanillasPanel from '@/components/samuel/SamuelPlanillasPanel.vue';
 import SamuelRecaudoPanel from '@/components/samuel/SamuelRecaudoPanel.vue';
+import SamuelUnifiedRegisterWizard from '@/components/samuel/SamuelUnifiedRegisterWizard.vue';
 import AppAlert from '@/components/ui/AppAlert.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppEmptyState from '@/components/ui/AppEmptyState.vue';
 import AppLoading from '@/components/ui/AppLoading.vue';
+import FilterBar from '@/components/ui/FilterBar.vue';
+import { useDebouncedRef } from '@/composables/useDebouncedRef';
 import { ApiError } from '@/services/http';
 import {
     samuelApi,
@@ -32,7 +35,19 @@ const toast = useToastStore();
 const canOperate = computed(() => auth.can('samuel.operate'));
 const canManage = computed(() => auth.can('samuel.manage'));
 
+const MAIN_TABS: { id: SamuelSectionKey; label: string; icon: string }[] = [
+    { id: 'consulta', label: 'Consulta 360°', icon: 'bi-search' },
+    { id: 'afiliaciones', label: 'Afiliados', icon: 'bi-people' },
+    { id: 'recaudo', label: 'Recaudo y Pagos', icon: 'bi-cash-coin' },
+    { id: 'planillas', label: 'Planillas PILA', icon: 'bi-file-earmark-spreadsheet' },
+    { id: 'incapacidades', label: 'Incapacidades y Mora', icon: 'bi-heart-pulse' },
+    { id: 'parametrizacion', label: 'Configuración', icon: 'bi-sliders' },
+];
+
 const activeTab = ref<SamuelSectionKey>('consulta');
+
+type LookupSubTab = 'resumen' | 'pila' | 'tramite' | 'documentos';
+const activeSubTab = ref<LookupSubTab>('resumen');
 
 const loadingOverview = ref(true);
 const overview = ref<SamuelOverviewPayload | null>(null);
@@ -43,19 +58,28 @@ const catalogs = ref<Record<string, SamuelCatalogItem[]>>({});
 const cities = ref<{ external_id: string; code: string | null; label: string }[]>([]);
 const loadingCities = ref(false);
 
-// Tab 1: Dual 360° Lookup
+// ==================== TAB 1: CONSULTA 360° + LIVE ON-THE-FLY SUGGESTIONS ====================
 const lookupForm = reactive({
     document_type: 'CC',
     document_number: '',
     include_bdua: false,
 });
+const lookupQueryRef = computed({
+    get: () => lookupForm.document_number,
+    set: (v: string) => {
+        lookupForm.document_number = v;
+    },
+});
+const settledLookupQuery = useDebouncedRef(lookupQueryRef, 250);
+const lookupSuggestions = ref<SamuelClientQueueItem[]>([]);
+const suggestionsOpen = ref(false);
+let suggestionsController: AbortController | null = null;
+
 const lookupBusy = ref(false);
 const lookupError = ref<string | null>(null);
 const lookupResult = ref<SamuelLookupPayload | null>(null);
 const importBusy = ref(false);
 
-// Inline PILA Profile Editor (shown when a local client exists)
-const showProfileEditor = ref(false);
 const savingProfile = ref(false);
 const profileForm = reactive({
     first_name: '',
@@ -92,19 +116,43 @@ const profileForm = reactive({
     notes: '',
 });
 
-// Tab 2: Client Queue & Bulk Read-Only Alignment
+// ==================== TAB 2: AFILIADOS (LIVE FILTERING ON THE FLY) ====================
 const queueLoading = ref(false);
 const queueSearch = ref('');
+const settledQueueSearch = useDebouncedRef(queueSearch, 300);
 const queueFilter = ref('all');
 const clientQueue = ref<SamuelClientQueueItem[]>([]);
 const aligning = ref(false);
 const alignSummary = ref<SamuelAlignmentPayload['alignment'] | null>(null);
+let queueController: AbortController | null = null;
+let queueRequestId = 0;
 
-// Fase 5: Morosos Sin Recaudo
+const queueHasFilters = computed(() => queueSearch.value.trim() !== '' || queueFilter.value !== 'all');
+const queueActiveCount = computed(() => (queueFilter.value !== 'all' ? 1 : 0));
+
+function clearQueueFilters(): void {
+    queueSearch.value = '';
+    queueFilter.value = 'all';
+}
+
+// ==================== TAB 5: INCAPACIDADES Y MORA ====================
 const delinquentPeriod = ref('');
 const delinquentLoading = ref(false);
 const delinquentRows = ref<Record<string, unknown>[]>([]);
+const delinquentSearch = ref('');
 
+const filteredDelinquentRows = computed(() => {
+    const term = delinquentSearch.value.trim().toLowerCase();
+    if (!term) return delinquentRows.value;
+    return delinquentRows.value.filter((row) => {
+        const doc = String(row.afda_numeroidentificacion ?? row.identificacion ?? '').toLowerCase();
+        const name = formatDelinquentName(row).toLowerCase();
+        const emp = String(row.empplanilla ?? '').toLowerCase();
+        return doc.includes(term) || name.includes(term) || emp.includes(term);
+    });
+});
+
+// ==================== CATALOG HELPERS ====================
 const cotizanteTypeOptions = computed<SamuelCatalogItem[]>(() =>
     (catalogs.value.domain_18 ?? []).filter((item) => /^\d+$/.test((item.code ?? '').trim())),
 );
@@ -113,7 +161,15 @@ const subtipoCotizanteOptions = computed<SamuelCatalogItem[]>(() =>
     (catalogs.value.domain_19 ?? []).filter((item) => /^\d+$/.test((item.code ?? '').trim())),
 );
 
-// Tab 4: Parametrización (Settings, Test, Sync, Mappings)
+const sanitizedAddressPreview = computed(() =>
+    (profileForm.address || '').replace(/#/g, ' No ').replace(/[-–—]/g, ' ').replace(/\s+/g, ' ').trim(),
+);
+
+const addressHasForbiddenChars = computed(
+    () => profileForm.address.includes('#') || profileForm.address.includes('-'),
+);
+
+// ==================== TAB 6: CONFIGURACION & MAPEOS ====================
 const settingsForm = reactive({
     base_url: 'http://64.79.71.234/Samuel/',
     username: '',
@@ -142,35 +198,28 @@ const mappingForm = reactive({
     samuel_id: '',
 });
 
-const sanitizedAddressPreview = computed(() => {
-    const raw = profileForm.address || '';
-    return raw
-        .replace(/#/g, ' No ')
-        .replace(/[-–—]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-});
-
-const addressHasForbiddenChars = computed(
-    () => profileForm.address.includes('#') || profileForm.address.includes('-'),
-);
-
 const samuelMappingOptions = computed<SamuelCatalogItem[]>(() => {
-    if (mappingForm.samuel_entity === 'empresa_planilla') {
-        return catalogs.value.planilla_companies ?? [];
-    }
-    if (mappingForm.samuel_entity === 'tercero_cliente') {
-        return catalogs.value.client_terceros ?? [];
-    }
-    if (mappingForm.samuel_entity === 'tercero_asesor') {
-        return catalogs.value.advisors ?? [];
-    }
+    if (mappingForm.samuel_entity === 'empresa_planilla') return catalogs.value.planilla_companies ?? [];
+    if (mappingForm.samuel_entity === 'tercero_cliente') return catalogs.value.client_terceros ?? [];
+    if (mappingForm.samuel_entity === 'tercero_asesor') return catalogs.value.advisors ?? [];
     if (['eps', 'arl', 'ccf', 'afp'].includes(mappingForm.samuel_entity)) {
         return catalogs.value[mappingForm.samuel_entity] ?? [];
     }
-
     return [];
 });
+
+const lookupDisplayName = computed(() => {
+    if (lookupResult.value?.local?.full_name) return lookupResult.value.local.full_name;
+    const summary = lookupResult.value?.samuel?.summary;
+    if (summary && typeof summary.full_name === 'string' && summary.full_name.trim() !== '') {
+        return summary.full_name;
+    }
+    return `Documento ${lookupResult.value?.query.document_number ?? ''}`;
+});
+
+const lookupDocumentNumber = computed(
+    () => lookupResult.value?.local?.document_number || lookupResult.value?.query.document_number || '',
+);
 
 async function loadOverview(): Promise<void> {
     loadingOverview.value = true;
@@ -183,7 +232,7 @@ async function loadOverview(): Promise<void> {
         settingsForm.aliada_id = data.connection.aliada_id ? String(data.connection.aliada_id) : '';
     } catch (cause) {
         overviewError.value =
-            cause instanceof ApiError ? cause.message : 'No se pudo cargar el estado de Samuel.';
+            cause instanceof ApiError ? cause.message : 'No se pudo cargar el estado del módulo.';
     } finally {
         loadingOverview.value = false;
     }
@@ -194,7 +243,7 @@ async function loadCatalogs(): Promise<void> {
         const res = await samuelApi.catalogs();
         catalogs.value = res.catalogs;
     } catch {
-        // Non-blocking: catalogs may not be synced yet
+        // Non-blocking
     }
 }
 
@@ -203,7 +252,6 @@ async function loadCities(deptCode: string): Promise<void> {
         cities.value = [];
         return;
     }
-
     loadingCities.value = true;
     try {
         const res = await samuelApi.cities(deptCode);
@@ -215,24 +263,68 @@ async function loadCities(deptCode: string): Promise<void> {
     }
 }
 
-async function runLookup(): Promise<void> {
-    const doc = lookupForm.document_number.trim();
-    if (doc.length < 4) {
-        lookupError.value = 'Ingresa un número de documento válido (mínimo 4 caracteres).';
+async function loadLookupSuggestions(term: string): Promise<void> {
+    const cleaned = term.trim();
+    if (cleaned.length < 2) {
+        lookupSuggestions.value = [];
+        suggestionsOpen.value = false;
         return;
     }
 
+    suggestionsController?.abort();
+    const controller = new AbortController();
+    suggestionsController = controller;
+
+    try {
+        const res = await samuelApi.clientQueue({ search: cleaned, limit: 8 }, controller.signal);
+        lookupSuggestions.value = res.clients;
+        suggestionsOpen.value = res.clients.length > 0;
+    } catch (cause) {
+        if (cause instanceof DOMException && cause.name === 'AbortError') return;
+        lookupSuggestions.value = [];
+    }
+}
+
+function pickLookupSuggestion(client: SamuelClientQueueItem): void {
+    lookupForm.document_type = client.document_type;
+    lookupForm.document_number = client.document_number;
+    suggestionsOpen.value = false;
+    lookupSuggestions.value = [];
+    void runLookup();
+}
+
+function hideSuggestionsDeferred(): void {
+    window.setTimeout(() => {
+        suggestionsOpen.value = false;
+    }, 180);
+}
+
+async function runLookup(): Promise<void> {
+    const raw = lookupForm.document_number.trim();
+    // If the user typed a name and there is an exact suggestion, use its document number
+    const digitsOnly = raw.replace(/\D+/g, '');
+    if (digitsOnly.length < 4 && lookupSuggestions.value.length === 1) {
+        pickLookupSuggestion(lookupSuggestions.value[0]);
+        return;
+    }
+
+    if (raw.length < 4) {
+        lookupError.value = 'Ingresa un número de documento o selecciona un afiliado de la lista.';
+        return;
+    }
+
+    suggestionsOpen.value = false;
     lookupBusy.value = true;
     lookupError.value = null;
-    showProfileEditor.value = false;
 
     try {
         const res = await samuelApi.lookup({
-            document_number: doc,
+            document_number: raw,
             document_type: lookupForm.document_type,
             include_bdua: lookupForm.include_bdua,
         });
         lookupResult.value = res;
+        activeSubTab.value = 'resumen';
 
         if (res.local) {
             hydrateProfileForm(res.local);
@@ -243,6 +335,12 @@ async function runLookup(): Promise<void> {
     } finally {
         lookupBusy.value = false;
     }
+}
+
+function handleUnifiedRegistered(payload: { document_type: string; document_number: string }): void {
+    lookupForm.document_type = payload.document_type;
+    lookupForm.document_number = payload.document_number;
+    void Promise.all([runLookup(), loadOverview()]);
 }
 
 function hydrateProfileForm(local: NonNullable<SamuelLookupPayload['local']>): void {
@@ -283,7 +381,7 @@ function hydrateProfileForm(local: NonNullable<SamuelLookupPayload['local']>): v
     profileForm.ibc_cop = p.ibc_cop ? String(p.ibc_cop) : '1750905';
     profileForm.admin_fee_cop =
         p.admin_fee_cop !== null && p.admin_fee_cop !== undefined ? String(p.admin_fee_cop) : '';
-    profileForm.billing_period_type = String(p.billing_period_type ?? '100');
+    profileForm.billing_period_type = String(p.billing_period_type ?? '101');
     profileForm.eps_enabled = p.eps_enabled !== undefined ? Boolean(p.eps_enabled) : true;
     profileForm.afp_enabled = p.afp_enabled !== undefined ? Boolean(p.afp_enabled) : true;
     profileForm.ccf_enabled = p.ccf_enabled !== undefined ? Boolean(p.ccf_enabled) : true;
@@ -365,30 +463,53 @@ async function importFromSamuel(): Promise<void> {
         toast.success(res.message);
         await Promise.all([runLookup(), loadOverview()]);
     } catch (cause) {
-        toast.error(cause instanceof ApiError ? cause.message : 'No se pudo importar el cliente.');
+        toast.error(cause instanceof ApiError ? cause.message : 'No se pudo sincronizar el cliente.');
     } finally {
         importBusy.value = false;
     }
 }
 
 async function loadClientQueue(): Promise<void> {
+    const current = ++queueRequestId;
+    queueController?.abort();
+    const controller = new AbortController();
+    queueController = controller;
+
     queueLoading.value = true;
     try {
-        const res = await samuelApi.clientQueue({
-            search: queueSearch.value.trim() || undefined,
-            filter: queueFilter.value,
-        });
+        const res = await samuelApi.clientQueue(
+            {
+                search: settledQueueSearch.value.trim() || undefined,
+                filter: queueFilter.value,
+            },
+            controller.signal,
+        );
+        if (current !== queueRequestId) return;
         clientQueue.value = res.clients;
-    } catch {
+    } catch (cause) {
+        if (cause instanceof DOMException && cause.name === 'AbortError') return;
+        if (current !== queueRequestId) return;
         clientQueue.value = [];
     } finally {
-        queueLoading.value = false;
+        if (current === queueRequestId) {
+            queueLoading.value = false;
+            queueController = null;
+        }
     }
 }
 
 function openClientInLookup(client: SamuelClientQueueItem): void {
     lookupForm.document_type = client.document_type;
     lookupForm.document_number = client.document_number;
+    activeTab.value = 'consulta';
+    void runLookup();
+}
+
+function openDelinquentInLookup(row: Record<string, unknown>): void {
+    const doc = String(row.afda_numeroidentificacion ?? row.identificacion ?? '').trim();
+    if (!doc) return;
+    lookupForm.document_type = 'CC';
+    lookupForm.document_number = doc;
     activeTab.value = 'consulta';
     void runLookup();
 }
@@ -402,20 +523,23 @@ async function runAlignment(): Promise<void> {
         toast.success(res.message);
         await Promise.all([loadOverview(), loadClientQueue(), loadMappings()]);
     } catch (cause) {
-        toast.error(cause instanceof ApiError ? cause.message : 'No se pudo completar la alineación.');
+        toast.error(cause instanceof ApiError ? cause.message : 'No se pudo completar la sincronización.');
     } finally {
         aligning.value = false;
     }
 }
 
 async function loadDelinquents(): Promise<void> {
-    if (!delinquentPeriod.value) return;
+    if (!delinquentPeriod.value) {
+        delinquentRows.value = [];
+        return;
+    }
     delinquentLoading.value = true;
     try {
         const res = await samuelApi.delinquentAffiliates(delinquentPeriod.value);
         delinquentRows.value = res.affiliates;
     } catch (cause) {
-        toast.error(cause instanceof ApiError ? cause.message : 'Error consultando morosos en Samuel.');
+        toast.error(cause instanceof ApiError ? cause.message : 'Error consultando afiliados sin recaudo.');
     } finally {
         delinquentLoading.value = false;
     }
@@ -432,7 +556,6 @@ function formatDelinquentName(row: Record<string, unknown>): string {
         .filter(Boolean);
 
     if (parts.length > 0) return parts.join(' ');
-
     return String(row.nombre ?? row.afiliado ?? '—');
 }
 
@@ -469,11 +592,11 @@ async function runConnectionTest(): Promise<void> {
 
     try {
         connectionTestResult.value = await samuelApi.testConnection();
-        toast.success('Conexión con Samuel Empresarial verificada correctamente.');
+        toast.success('Conexión verificada correctamente.');
         await loadOverview();
     } catch (cause) {
         connectionTestError.value =
-            cause instanceof ApiError ? cause.message : 'No se pudo conectar con Samuel Empresarial.';
+            cause instanceof ApiError ? cause.message : 'No se pudo verificar la conexión.';
     } finally {
         testingConnection.value = false;
     }
@@ -507,7 +630,7 @@ async function loadMappings(): Promise<void> {
 
 async function saveMapping(): Promise<void> {
     if (!mappingForm.local_id || !mappingForm.samuel_id) {
-        toast.error('Selecciona el registro local y su equivalente en Samuel.');
+        toast.error('Selecciona el registro local y su equivalencia.');
         return;
     }
 
@@ -544,6 +667,25 @@ async function removeMapping(id: number): Promise<void> {
     }
 }
 
+// Live watchers
+watch(settledLookupQuery, (val) => {
+    void loadLookupSuggestions(val);
+});
+
+watch([settledQueueSearch, queueFilter], () => {
+    if (activeTab.value === 'afiliaciones') {
+        void loadClientQueue();
+    }
+});
+
+watch(delinquentPeriod, (period) => {
+    if (period) {
+        void loadDelinquents();
+    } else {
+        delinquentRows.value = [];
+    }
+});
+
 watch(activeTab, (tab) => {
     if (tab === 'afiliaciones' && clientQueue.value.length === 0) {
         void loadClientQueue();
@@ -560,6 +702,17 @@ watch(
             void loadCities(dept);
         } else {
             cities.value = [];
+        }
+    },
+);
+
+watch(
+    () => profileForm.afp_enabled,
+    (enabled) => {
+        if (!enabled && profileForm.pila_subtipo_cotizante === '00') {
+            profileForm.pila_subtipo_cotizante = '99';
+        } else if (enabled && profileForm.pila_subtipo_cotizante === '99') {
+            profileForm.pila_subtipo_cotizante = '00';
         }
     },
 );
@@ -584,181 +737,173 @@ onMounted(async () => {
         await runLookup();
     }
 });
+
+onBeforeUnmount(() => {
+    queueController?.abort();
+    suggestionsController?.abort();
+});
 </script>
 
 <template>
-    <div class="container-fluid py-3 px-3 px-md-4 samuel-hub">
-        <!-- Header with connection pill + non-invasive contextual AI help -->
-        <div class="d-flex flex-wrap align-items-start justify-content-between gap-3 mb-3">
+    <section class="cdh-content samuel-hub">
+        <!-- Native Consultora DH Page Header -->
+        <header class="cdh-page-header">
             <div>
-                <div class="d-flex align-items-center gap-2 flex-wrap">
-                    <h1 class="h4 mb-0 fw-semibold">Samuel Empresarial</h1>
-                    <span
-                        v-if="overview"
-                        class="badge rounded-pill"
-                        :class="overview.connection.configured ? 'text-bg-success' : 'text-bg-warning'"
-                    >
-                        <i
-                            class="bi me-1"
-                            :class="overview.connection.configured ? 'bi-plug-fill' : 'bi-exclamation-circle'"
-                            aria-hidden="true"
-                        />
-                        {{ overview.connection.configured ? 'Conectado (API Directa)' : 'Sin configurar' }}
-                    </span>
-                    <span
-                        v-if="overview && overview.catalogs.total_items > 0"
-                        class="badge text-bg-light border text-body-secondary"
-                    >
-                        {{ overview.catalogs.total_items }} catálogos en caché
-                    </span>
-                </div>
-                <p class="text-body-secondary small mb-0 mt-1">
-                    Integración directa con Samuel: consulta dual por cédula, preparación PILA, afiliaciones, recaudo y planillas.
+                <h1 class="cdh-page-header__title">Seguridad Social</h1>
+                <p class="cdh-page-header__subtitle">
+                    Afiliaciones, consulta 360°, recaudo, planillas PILA e incapacidades.
                 </p>
             </div>
 
-            <SamuelContextualHelp :section="activeTab" />
-        </div>
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                <AppButton
+                    v-if="canOperate && overview?.connection.configured"
+                    variant="secondary"
+                    size="sm"
+                    icon="bi-arrow-repeat"
+                    :loading="aligning"
+                    @click="runAlignment"
+                >
+                    Sincronizar todo
+                </AppButton>
+                <SamuelContextualHelp :section="activeTab" />
+            </div>
+        </header>
 
         <AppAlert v-if="overviewError" variant="danger" class="mb-3">
             {{ overviewError }}
         </AppAlert>
 
-        <!-- KPI Summary Strip -->
-        <div v-if="overview" class="row g-2 mb-3">
+        <AppAlert v-if="overview && !overview.connection.configured" variant="warning" class="mb-3">
+            Faltan credenciales de conexión en la pestaña <strong>Configuración</strong> para operar consultas en vivo.
+        </AppAlert>
+
+        <AppAlert v-if="alignSummary" variant="success" class="mb-3 small">
+            <strong>Sincronización completada ({{ alignSummary.duration_ms }} ms):</strong>
+            {{ alignSummary.clients_matched }}/{{ alignSummary.clients_total }} afiliados alineados
+            <template v-if="alignSummary.clients_created"> (+{{ alignSummary.clients_created }} nuevos)</template> ·
+            {{ alignSummary.companies_matched }} empresas ·
+            {{ alignSummary.entities_matched }} entidades SS
+            <template v-if="alignSummary.operations">
+                · {{ alignSummary.operations.payments_synced }} pagos ·
+                {{ alignSummary.operations.planillas_synced }} planillas
+            </template>
+        </AppAlert>
+
+        <!-- Native KPI Summary Strip -->
+        <div v-if="overview" class="row g-3 mb-3">
             <div class="col-6 col-md-3">
-                <div class="card border-0 shadow-sm h-100">
-                    <div class="card-body py-2 px-3">
-                        <div class="text-body-secondary small">Clientes activos DH</div>
-                        <div class="fs-5 fw-semibold">{{ overview.portfolio.active_clients }}</div>
+                <div class="cdh-card p-3 h-100">
+                    <div class="text-body-secondary small">Clientes activos</div>
+                    <div class="fs-4 fw-semibold mt-1">{{ overview.portfolio.active_clients }}</div>
+                </div>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="cdh-card p-3 h-100">
+                    <div class="text-body-secondary small">Afiliados vinculados</div>
+                    <div class="fs-4 fw-semibold text-success mt-1">
+                        {{ overview.portfolio.clients_linked_to_samuel }}
                     </div>
                 </div>
             </div>
             <div class="col-6 col-md-3">
-                <div class="card border-0 shadow-sm h-100">
-                    <div class="card-body py-2 px-3">
-                        <div class="text-body-secondary small">Con perfil PILA</div>
-                        <div class="fs-5 fw-semibold text-primary">
-                            {{ overview.portfolio.clients_with_pila_profile }}
-                        </div>
+                <div class="cdh-card p-3 h-100">
+                    <div class="text-body-secondary small">Con perfil PILA</div>
+                    <div class="fs-4 fw-semibold text-primary mt-1">
+                        {{ overview.portfolio.clients_with_pila_profile }}
                     </div>
                 </div>
             </div>
             <div class="col-6 col-md-3">
-                <div class="card border-0 shadow-sm h-100">
-                    <div class="card-body py-2 px-3">
-                        <div class="text-body-secondary small">Vinculados a Samuel</div>
-                        <div class="fs-5 fw-semibold text-success">
-                            {{ overview.portfolio.clients_linked_to_samuel }}
-                        </div>
-                    </div>
-                </div>
-            </div>
-            <div class="col-6 col-md-3">
-                <div class="card border-0 shadow-sm h-100">
-                    <div class="card-body py-2 px-3">
-                        <div class="text-body-secondary small">Equivalencias mapeadas</div>
-                        <div class="fs-5 fw-semibold">{{ overview.mappings.total }}</div>
-                    </div>
+                <div class="cdh-card p-3 h-100">
+                    <div class="text-body-secondary small">Equivalencias activas</div>
+                    <div class="fs-4 fw-semibold mt-1">{{ overview.mappings.total }}</div>
                 </div>
             </div>
         </div>
 
-        <!-- Recognizable Samuel-style Navigation Tabs (horizontal scroll on mobile/tablet) -->
-        <div class="samuel-tabs-scroll mb-3">
-            <ul class="nav nav-tabs flex-nowrap text-nowrap" role="tablist">
-                <li class="nav-item" role="presentation">
-                    <button
-                        type="button"
-                        class="nav-link"
-                        :class="{ active: activeTab === 'consulta' }"
-                        @click="activeTab = 'consulta'"
-                    >
-                        <i class="bi bi-search me-1" aria-hidden="true" />
-                        Consulta por Cédula (360°)
-                    </button>
-                </li>
-                <li class="nav-item" role="presentation">
-                    <button
-                        type="button"
-                        class="nav-link"
-                        :class="{ active: activeTab === 'afiliaciones' }"
-                        @click="activeTab = 'afiliaciones'"
-                    >
-                        <i class="bi bi-person-vcard me-1" aria-hidden="true" />
-                        Afiliaciones y Alineación
-                    </button>
-                </li>
-                <li class="nav-item" role="presentation">
-                    <button
-                        type="button"
-                        class="nav-link"
-                        :class="{ active: activeTab === 'recaudo' }"
-                        @click="activeTab = 'recaudo'"
-                    >
-                        <i class="bi bi-cash-coin me-1" aria-hidden="true" />
-                        Recaudo / Pagos
-                    </button>
-                </li>
-                <li class="nav-item" role="presentation">
-                    <button
-                        type="button"
-                        class="nav-link"
-                        :class="{ active: activeTab === 'planillas' }"
-                        @click="activeTab = 'planillas'"
-                    >
-                        <i class="bi bi-file-earmark-spreadsheet me-1" aria-hidden="true" />
-                        Planillas PILA
-                    </button>
-                </li>
-                <li class="nav-item" role="presentation">
-                    <button
-                        type="button"
-                        class="nav-link"
-                        :class="{ active: activeTab === 'parametrizacion' }"
-                        @click="activeTab = 'parametrizacion'"
-                    >
-                        <i class="bi bi-sliders me-1" aria-hidden="true" />
-                        Trámites y Parametrización
-                    </button>
-                </li>
-            </ul>
+        <!-- Native Consultora DH Underline Tabs -->
+        <div class="cdh-tabs mb-4" role="tablist" aria-label="Secciones de Seguridad Social">
+            <button
+                v-for="tabItem in MAIN_TABS"
+                :key="tabItem.id"
+                type="button"
+                role="tab"
+                class="cdh-tab"
+                :aria-selected="activeTab === tabItem.id"
+                @click="activeTab = tabItem.id"
+            >
+                <i class="bi me-1" :class="tabItem.icon" aria-hidden="true" />
+                {{ tabItem.label }}
+            </button>
         </div>
 
-        <AppLoading v-if="loadingOverview" label="Cargando módulo Samuel..." />
+        <AppLoading v-if="loadingOverview" label="Cargando módulo de Seguridad Social..." />
 
-        <!-- ==================== TAB 1: CONSULTA POR CEDULA (360) ==================== -->
+        <!-- ==================== TAB 1: CONSULTA 360° ==================== -->
         <section v-else-if="activeTab === 'consulta'">
-            <div class="card border-0 shadow-sm mb-3">
-                <div class="card-body">
+            <article class="cdh-card mb-4">
+                <div class="cdh-card__body">
                     <form class="row g-2 align-items-end" @submit.prevent="runLookup">
                         <div class="col-12 col-sm-3 col-lg-2">
-                            <label for="samuel-doc-type" class="form-label small fw-semibold mb-1">
-                                Tipo de documento
-                            </label>
-                            <select id="samuel-doc-type" v-model="lookupForm.document_type" class="form-select">
+                            <label for="samuel-doc-type" class="cdh-form-label">Tipo doc.</label>
+                            <select id="samuel-doc-type" v-model="lookupForm.document_type" class="form-select form-select-sm">
                                 <option value="CC">CC — Cédula</option>
                                 <option value="CE">CE — Extranjería</option>
-                                <option value="TI">TI — Tarjeta Identidad</option>
-                                <option value="PPT">PPT — Permiso Temporal</option>
+                                <option value="TI">TI — Tarjeta</option>
+                                <option value="PPT">PPT — Permiso</option>
                                 <option value="PASSPORT">PA — Pasaporte</option>
                             </select>
                         </div>
-                        <div class="col-12 col-sm-5 col-lg-4">
-                            <label for="samuel-doc-number" class="form-label small fw-semibold mb-1">
-                                Número de identificación
+
+                        <div class="col-12 col-sm-9 col-lg-5 position-relative">
+                            <label for="samuel-doc-number" class="cdh-form-label">
+                                Buscar por nombre o documento
                             </label>
                             <input
                                 id="samuel-doc-number"
                                 v-model="lookupForm.document_number"
-                                type="text"
-                                class="form-control"
-                                placeholder="Ej. 1020304050 (sin puntos ni guiones)"
+                                type="search"
+                                class="form-control form-control-sm"
+                                placeholder="Escribe cédula o nombre para filtrar al vuelo…"
                                 autocomplete="off"
+                                @focus="suggestionsOpen = lookupSuggestions.length > 0"
+                                @blur="hideSuggestionsDeferred"
                             />
+
+                            <!-- Live on-the-fly suggestions dropdown -->
+                            <div
+                                v-if="suggestionsOpen && lookupSuggestions.length > 0"
+                                class="samuel-suggestions shadow-sm"
+                                role="listbox"
+                                aria-label="Sugerencias de afiliados"
+                            >
+                                <button
+                                    v-for="item in lookupSuggestions"
+                                    :key="item.id"
+                                    type="button"
+                                    class="samuel-suggestions__item"
+                                    @mousedown.prevent="pickLookupSuggestion(item)"
+                                >
+                                    <div class="min-w-0">
+                                        <div class="fw-semibold text-truncate">{{ item.full_name }}</div>
+                                        <div class="text-body-secondary small text-truncate">
+                                            {{ item.document_type }} {{ item.document_number }}
+                                            <template v-if="item.company_name"> · {{ item.company_name }}</template>
+                                        </div>
+                                    </div>
+                                    <span
+                                        class="cdh-badge flex-shrink-0"
+                                        :class="item.linked ? 'cdh-badge--success' : 'cdh-badge--neutral'"
+                                    >
+                                        {{ item.linked ? 'Vinculado' : 'Local' }}
+                                    </span>
+                                </button>
+                            </div>
                         </div>
-                        <div class="col-12 col-sm-4 col-lg-3">
-                            <div class="form-check mb-2">
+
+                        <div class="col-12 col-sm-6 col-lg-3">
+                            <div class="form-check mb-1">
                                 <input
                                     id="samuel-include-bdua"
                                     v-model="lookupForm.include_bdua"
@@ -766,657 +911,677 @@ onMounted(async () => {
                                     type="checkbox"
                                 />
                                 <label class="form-check-label small" for="samuel-include-bdua">
-                                    Consultar también BDUA / RUAF y Subtipo
+                                    Incluir consulta BDUA / RUAF
                                 </label>
                             </div>
                         </div>
-                        <div class="col-12 col-lg-3 text-lg-end">
-                            <AppButton type="submit" :loading="lookupBusy" class="w-100 w-lg-auto">
+
+                        <div class="col-12 col-sm-6 col-lg-2 text-lg-end">
+                            <AppButton type="submit" size="sm" :loading="lookupBusy" class="w-100">
                                 <i class="bi bi-search me-1" aria-hidden="true" />
-                                Consultar en DH y Samuel
+                                Consultar 360°
                             </AppButton>
                         </div>
                     </form>
                 </div>
-            </div>
+            </article>
 
             <AppAlert v-if="lookupError" variant="danger" class="mb-3">{{ lookupError }}</AppAlert>
 
             <div v-if="lookupResult">
                 <AppAlert v-if="lookupResult.samuel_error" variant="warning" class="mb-3">
-                    <strong>Samuel no respondió:</strong> {{ lookupResult.samuel_error }}
+                    {{ lookupResult.samuel_error }}
                 </AppAlert>
 
-                <!-- 4-State Match Banner -->
-                <div
-                    class="alert d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3"
-                    :class="{
-                        'alert-success': lookupResult.match_state === 'both',
-                        'alert-info': lookupResult.match_state === 'dh_only',
-                        'alert-primary': lookupResult.match_state === 'samuel_only',
-                        'alert-secondary': lookupResult.match_state === 'none',
-                    }"
-                >
-                    <div>
-                        <strong v-if="lookupResult.match_state === 'both'">
-                            <i class="bi bi-check-circle-fill me-1" />
-                            Encontrado en Consultora DH y en Samuel ({{ lookupResult.samuel?.status }})
-                        </strong>
-                        <strong v-else-if="lookupResult.match_state === 'dh_only'">
-                            <i class="bi bi-person-check-fill me-1" />
-                            Existe en Consultora DH — aún no registrado en Samuel Empresarial
-                        </strong>
-                        <strong v-else-if="lookupResult.match_state === 'samuel_only'">
-                            <i class="bi bi-cloud-arrow-down-fill me-1" />
-                            Existe en Samuel ({{ lookupResult.samuel?.status }}) — aún no está en Consultora DH
-                        </strong>
-                        <strong v-else>
-                            <i class="bi bi-person-plus me-1" />
-                            Documento nuevo — no registrado en Consultora DH ni en Samuel
-                        </strong>
-                    </div>
+                <!-- CASE 1: NOT FOUND IN EITHER PLATFORM -> UNIFIED REGISTRATION WIZARD -->
+                <template v-if="lookupResult.match_state === 'none'">
+                    <SamuelUnifiedRegisterWizard
+                        :initial-document-type="lookupResult.query.document_type"
+                        :initial-document-number="lookupResult.query.document_number"
+                        :catalogs="catalogs"
+                        :can-operate="canOperate"
+                        @registered="handleUnifiedRegistered"
+                    />
+                </template>
 
-                    <div class="d-flex flex-wrap gap-2">
-                        <AppButton
-                            v-if="lookupResult.match_state === 'samuel_only' && canOperate"
-                            size="sm"
-                            :loading="importBusy"
-                            @click="importFromSamuel"
-                        >
-                            <i class="bi bi-download me-1" />
-                            Importar a Consultora DH en 1 clic
-                        </AppButton>
-                        <AppButton
-                            v-if="lookupResult.match_state === 'both' && lookupResult.diff.length > 0 && canOperate"
-                            size="sm"
-                            variant="secondary"
-                            :loading="importBusy"
-                            @click="importFromSamuel"
-                        >
-                            <i class="bi bi-arrow-repeat me-1" />
-                            Sincronizar desde Samuel
-                        </AppButton>
-                        <RouterLink
-                            v-if="lookupResult.local"
-                            :to="{ name: 'clients.show', params: { id: lookupResult.local.id } }"
-                            class="btn btn-sm btn-outline-dark"
-                        >
-                            Ver ficha en DH
-                        </RouterLink>
-                        <RouterLink
-                            v-if="lookupResult.match_state === 'none'"
-                            :to="{ name: 'clients.create' }"
-                            class="btn btn-sm btn-primary"
-                        >
-                            Crear cliente en Consultora DH
-                        </RouterLink>
-                    </div>
-                </div>
-
-                <!-- Side-by-side comparison cards -->
-                <div class="row g-3 mb-3">
-                    <div class="col-12 col-lg-6">
-                        <div class="card border-0 shadow-sm h-100">
-                            <div class="card-header bg-transparent d-flex align-items-center justify-content-between">
-                                <span class="fw-semibold">
-                                    <i class="bi bi-building me-1 text-primary" />
-                                    Consultora DH
+                <!-- CASE 2: FOUND IN DH, SAMUEL, OR BOTH -> CLEAN RECORD HEADER + SUB-TABS -->
+                <template v-else>
+                    <div class="cdh-record-header mb-3">
+                        <div class="cdh-record-header__identity">
+                            <h2 class="h4 mb-0 fw-semibold">{{ lookupDisplayName }}</h2>
+                            <p class="cdh-record-header__meta">
+                                <span class="cdh-mono">
+                                    {{ lookupResult.query.document_type }} {{ lookupDocumentNumber }}
                                 </span>
-                                <span v-if="lookupResult.readiness" class="badge" :class="lookupResult.readiness.ready ? 'text-bg-success' : 'text-bg-warning'">
-                                    Preparación Samuel: {{ lookupResult.readiness.completion_pct }}%
-                                </span>
-                            </div>
-                            <div class="card-body small">
-                                <template v-if="lookupResult.local">
-                                    <dl class="row mb-2">
-                                        <dt class="col-4 text-body-secondary">Nombre</dt>
-                                        <dd class="col-8 fw-semibold mb-1">{{ lookupResult.local.full_name }}</dd>
-                                        <dt class="col-4 text-body-secondary">Documento</dt>
-                                        <dd class="col-8 mb-1">
-                                            {{ lookupResult.local.document_type }} {{ lookupResult.local.document_number }}
-                                        </dd>
-                                        <dt class="col-4 text-body-secondary">Celular / Correo</dt>
-                                        <dd class="col-8 mb-1">
-                                            {{ lookupResult.local.phone || '—' }} · {{ lookupResult.local.email || '—' }}
-                                        </dd>
-                                        <dt class="col-4 text-body-secondary">Dirección</dt>
-                                        <dd class="col-8 mb-1">{{ lookupResult.local.address || '—' }}</dd>
-                                        <dt class="col-4 text-body-secondary">Afiliaciones activas</dt>
-                                        <dd class="col-8 mb-1">
-                                            <span
-                                                v-for="af in lookupResult.local.active_affiliations"
-                                                :key="af.id"
-                                                class="badge text-bg-light border me-1 mb-1"
-                                            >
-                                                {{ af.type }}: {{ af.entity_name }}
-                                                <template v-if="af.arl_risk_class"> (R{{ af.arl_risk_class }})</template>
-                                            </span>
-                                            <span v-if="lookupResult.local.active_affiliations.length === 0" class="text-body-secondary">
-                                                Sin afiliaciones activas
-                                            </span>
-                                        </dd>
-                                    </dl>
-
-                                    <div v-if="lookupResult.readiness && lookupResult.readiness.missing.length > 0" class="alert alert-warning py-2 px-3 mb-2">
-                                        <div class="fw-semibold mb-1">
-                                            Faltan {{ lookupResult.readiness.missing.length }} campos obligatorios para afiliar en Samuel:
-                                        </div>
-                                        <div class="d-flex flex-wrap gap-1">
-                                            <span
-                                                v-for="m in lookupResult.readiness.missing"
-                                                :key="m.field"
-                                                class="badge text-bg-warning"
-                                            >
-                                                {{ m.label }}
-                                            </span>
-                                        </div>
-                                    </div>
-
-                                    <div
-                                        v-for="(w, idx) in lookupResult.readiness?.warnings ?? []"
-                                        :key="idx"
-                                        class="text-warning-emphasis mb-1"
-                                    >
-                                        <i class="bi bi-exclamation-triangle me-1" />{{ w.message }}
-                                    </div>
-
-                                    <div v-if="canOperate" class="mt-2">
-                                        <button
-                                            type="button"
-                                            class="btn btn-sm btn-outline-primary"
-                                            @click="showProfileEditor = !showProfileEditor"
-                                        >
-                                            <i class="bi bi-pencil-square me-1" />
-                                            {{ showProfileEditor ? 'Ocultar editor PILA / Samuel' : 'Completar / Editar datos PILA para Samuel' }}
-                                        </button>
-                                    </div>
-                                </template>
-                                <AppEmptyState
-                                    v-else
-                                    icon="bi-person-x"
-                                    title="No existe en Consultora DH"
-                                    description="Puedes importarlo desde Samuel en un clic o crearlo como cliente nuevo."
-                                />
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="col-12 col-lg-6">
-                        <div class="card border-0 shadow-sm h-100">
-                            <div class="card-header bg-transparent d-flex align-items-center justify-content-between">
-                                <span class="fw-semibold">
-                                    <i class="bi bi-diagram-3 me-1 text-success" />
-                                    Samuel Empresarial (En vivo · Solo lectura)
-                                </span>
-                                <span v-if="lookupResult.samuel" class="badge text-bg-primary">
-                                    {{ lookupResult.samuel.status }}
-                                </span>
-                            </div>
-                            <div class="card-body small">
-                                <template v-if="lookupResult.samuel">
-                                    <dl class="row mb-2">
-                                        <dt class="col-4 text-body-secondary">ID Samuel</dt>
-                                        <dd class="col-8 mb-1">{{ lookupResult.samuel.summary.samuel_afda_id || '—' }}</dd>
-                                        <dt class="col-4 text-body-secondary">Nombre</dt>
-                                        <dd class="col-8 fw-semibold mb-1">{{ lookupResult.samuel.summary.full_name || '—' }}</dd>
-                                        <dt class="col-4 text-body-secondary">Celular / Correo</dt>
-                                        <dd class="col-8 mb-1">
-                                            {{ lookupResult.samuel.summary.cell_phone || '—' }} · {{ lookupResult.samuel.summary.email || '—' }}
-                                        </dd>
-                                        <dt class="col-4 text-body-secondary">Dirección</dt>
-                                        <dd class="col-8 mb-1">{{ lookupResult.samuel.summary.address || '—' }}</dd>
-                                        <dt class="col-4 text-body-secondary">IBC / Admin</dt>
-                                        <dd class="col-8 mb-1">
-                                            IBC: {{ lookupResult.samuel.summary.ibc_cop || '—' }} · Admin: {{ lookupResult.samuel.summary.admin_fee_cop || '—' }}
-                                        </dd>
-                                        <dt class="col-4 text-body-secondary">Tipo / Subtipo PILA</dt>
-                                        <dd class="col-8 mb-1">
-                                            Cotizante {{ lookupResult.samuel.summary.pila_cotizante_type || '—' }} · Subtipo {{ lookupResult.samuel.summary.pila_subtipo_cotizante || '—' }} · Riesgo {{ lookupResult.samuel.summary.arl_risk_class ?? '—' }}
-                                        </dd>
-                                        <dt class="col-4 text-body-secondary">Recibos / Soportes</dt>
-                                        <dd class="col-8 mb-1">
-                                            <div>{{ lookupResult.samuel.receipts_count }} recibo(s) histórico(s)</div>
-                                            <div v-if="lookupResult.samuel.document_slots" class="d-flex flex-wrap gap-1 mt-1">
-                                                <span class="badge text-bg-light border">
-                                                    PDFs: {{ lookupResult.samuel.document_slots.uploaded_count }}/{{ lookupResult.samuel.document_slots.total_slots }}
-                                                </span>
-                                                <span
-                                                    v-for="slot in [
-                                                        { key: 'cc', label: 'CC' },
-                                                        { key: 'eps', label: 'EPS' },
-                                                        { key: 'arl', label: 'ARL' },
-                                                        { key: 'ccf', label: 'CCF' },
-                                                        { key: 'afp', label: 'AFP' },
-                                                    ] as const"
-                                                    :key="slot.key"
-                                                    class="badge"
-                                                    :class="lookupResult.samuel.document_slots.slots[slot.key] ? 'text-bg-success' : 'text-bg-secondary bg-opacity-50'"
-                                                >
-                                                    {{ slot.label }}
-                                                </span>
-                                                <span
-                                                    v-if="lookupResult.samuel.document_slots.arl_sent"
-                                                    class="badge text-bg-info"
-                                                >
-                                                    ARL enviada
-                                                </span>
-                                            </div>
-                                        </dd>
-                                    </dl>
-                                </template>
-                                <AppEmptyState
-                                    v-else
-                                    icon="bi-cloud-slash"
-                                    title="Sin registro en Samuel"
-                                    :description="
-                                        lookupResult.samuel_connected
-                                            ? 'La cédula no aparece como Activa, Pre-afiliada ni Retirada en tu aliada de Samuel.'
-                                            : 'Configura las credenciales de Samuel en la pestaña Parametrización para consultar en vivo.'
+                                <span
+                                    class="cdh-badge"
+                                    :class="
+                                        lookupResult.match_state === 'both'
+                                            ? 'cdh-badge--success'
+                                            : lookupResult.match_state === 'samuel_only'
+                                              ? 'cdh-badge--info'
+                                              : 'cdh-badge--warning'
                                     "
-                                />
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Field-by-field Differences -->
-                <div v-if="lookupResult.diff.length > 0" class="card border-warning mb-3">
-                    <div class="card-header bg-warning-subtle py-2 small fw-semibold">
-                        <i class="bi bi-arrows-angle-contract me-1" />
-                        Diferencias detectadas entre Consultora DH y Samuel ({{ lookupResult.diff.length }})
-                    </div>
-                    <div class="table-responsive">
-                        <table class="table table-sm mb-0 small">
-                            <thead>
-                                <tr>
-                                    <th>Campo</th>
-                                    <th>Consultora DH</th>
-                                    <th>Samuel Empresarial</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <tr v-for="d in lookupResult.diff" :key="d.field">
-                                    <td class="fw-semibold">{{ d.label }}</td>
-                                    <td>{{ d.local || '—' }}</td>
-                                    <td>{{ d.samuel || '—' }}</td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-
-                <!-- BDUA / RUAF Panel -->
-                <div v-if="lookupResult.bdua" class="card border-0 shadow-sm mb-3">
-                    <div class="card-header bg-transparent py-2 small fw-semibold">
-                        <i class="bi bi-shield-check text-info me-1" />
-                        Resultado BDUA / RUAF
-                    </div>
-                    <div class="card-body small">
-                        <div v-if="lookupResult.bdua.error" class="text-warning-emphasis">
-                            {{ lookupResult.bdua.error }}
-                        </div>
-                        <div v-else class="row g-2">
-                            <div class="col-md-4"><strong>EPS (BDUA):</strong> {{ lookupResult.bdua.NombreEps || lookupResult.bdua.administradoraBDUA || 'No reportado' }}</div>
-                            <div class="col-md-4"><strong>AFP (RUAF):</strong> {{ lookupResult.bdua.NombreAfp || lookupResult.bdua.administradoraRUAF || 'No reportado' }}</div>
-                            <div class="col-md-4"><strong>Mensaje:</strong> {{ lookupResult.bdua.message || 'Consulta completada' }}</div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Fase 2 Operational Actions (Pre-Afiliación, Afiliación, 5 PDFs, ARL, Inactivar) -->
-                <SamuelAffiliationActions
-                    v-if="lookupResult.local"
-                    :client-id="lookupResult.local.id"
-                    :client-name="lookupResult.local.full_name"
-                    :can-operate="canOperate"
-                    :is-linked-in-samuel="lookupResult.samuel?.status === 'AFILIADO'"
-                    :readiness="lookupResult.readiness"
-                    :payment-methods="catalogs.domain_15 ?? []"
-                    @updated="runLookup"
-                />
-
-                <!-- Inline PILA Profile Editor (Completes Samuel mandatory fields right inside DH) -->
-                <div v-if="showProfileEditor && lookupResult.local && canOperate" class="card border-primary shadow-sm mb-3">
-                    <div class="card-header bg-primary text-white py-2 d-flex justify-content-between align-items-center">
-                        <span class="fw-semibold small">
-                            <i class="bi bi-person-lines-fill me-1" />
-                            Perfil PILA / Datos requeridos por Samuel — {{ lookupResult.local.full_name }}
-                        </span>
-                        <span class="badge text-bg-light text-primary">* Obligatorio para afiliar en Samuel</span>
-                    </div>
-                    <form class="card-body" @submit.prevent="savePilaProfile">
-                        <div class="row g-3 small">
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Primer nombre *</label>
-                                <input v-model="profileForm.first_name" type="text" class="form-control form-control-sm" />
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Segundo nombre</label>
-                                <input v-model="profileForm.second_name" type="text" class="form-control form-control-sm" />
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Primer apellido *</label>
-                                <input v-model="profileForm.first_last_name" type="text" class="form-control form-control-sm" />
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Segundo apellido</label>
-                                <input v-model="profileForm.second_last_name" type="text" class="form-control form-control-sm" />
-                            </div>
-
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Fecha nacimiento *</label>
-                                <input v-model="profileForm.birth_date" type="date" class="form-control form-control-sm" />
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Fecha expedición doc. *</label>
-                                <input v-model="profileForm.document_expedition_date" type="date" class="form-control form-control-sm" />
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Sexo *</label>
-                                <select v-model="profileForm.sex_code" class="form-select form-select-sm">
-                                    <option value="">Seleccione...</option>
-                                    <option v-for="s in catalogs.domain_3 ?? []" :key="s.id" :value="s.id">
-                                        {{ s.label }}
-                                    </option>
-                                    <option v-if="(catalogs.domain_3 ?? []).length === 0" value="14">FEMENINO</option>
-                                    <option v-if="(catalogs.domain_3 ?? []).length === 0" value="15">MASCULINO</option>
-                                </select>
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Celular *</label>
-                                <input v-model="profileForm.phone" type="tel" class="form-control form-control-sm" />
-                            </div>
-
-                            <div class="col-md-4">
-                                <label class="form-label mb-1">Dirección (sin # ni -) *</label>
-                                <input v-model="profileForm.address" type="text" class="form-control form-control-sm" />
-                                <div v-if="addressHasForbiddenChars" class="form-text text-warning-emphasis">
-                                    Se enviará a Samuel como: <strong>{{ sanitizedAddressPreview }}</strong>
-                                </div>
-                            </div>
-                            <div class="col-md-2">
-                                <label class="form-label mb-1">Barrio</label>
-                                <input v-model="profileForm.neighborhood" type="text" class="form-control form-control-sm" />
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Departamento (Samuel) *</label>
-                                <select v-model="profileForm.department_code" class="form-select form-select-sm">
-                                    <option value="">Seleccione...</option>
-                                    <option v-for="d in catalogs.departments ?? []" :key="d.id" :value="d.id">
-                                        {{ d.label }}
-                                    </option>
-                                </select>
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Ciudad (Samuel) *</label>
-                                <select v-model="profileForm.city_code" class="form-select form-select-sm" :disabled="loadingCities">
-                                    <option value="">{{ loadingCities ? 'Cargando...' : 'Seleccione...' }}</option>
-                                    <option v-for="c in cities" :key="c.external_id" :value="c.external_id">
-                                        {{ c.label }}
-                                    </option>
-                                </select>
-                            </div>
-
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Tipo de Plan Samuel *</label>
-                                <select v-model="profileForm.samuel_plan_id" class="form-select form-select-sm">
-                                    <option value="">Seleccione...</option>
-                                    <option v-for="p in catalogs.plans ?? []" :key="p.id" :value="p.id">
-                                        {{ p.label }}
-                                    </option>
-                                </select>
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Empresa Planilla *</label>
-                                <select v-model="profileForm.samuel_planilla_company_id" class="form-select form-select-sm">
-                                    <option value="">Seleccione...</option>
-                                    <option v-for="ep in catalogs.planilla_companies ?? []" :key="ep.id" :value="ep.id">
-                                        {{ ep.label }}
-                                    </option>
-                                </select>
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Tipo cotizante PILA *</label>
-                                <select v-model="profileForm.pila_cotizante_type" class="form-select form-select-sm">
-                                    <option value="">Seleccione...</option>
-                                    <option v-for="c in cotizanteTypeOptions" :key="c.id" :value="c.code || c.id">
-                                        {{ c.code ? `${c.code} - ` : '' }}{{ c.label }}
-                                    </option>
-                                </select>
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Subtipo cotizante PILA *</label>
-                                <select v-model="profileForm.pila_subtipo_cotizante" class="form-select form-select-sm">
-                                    <option value="">Seleccione...</option>
-                                    <option v-for="s in subtipoCotizanteOptions" :key="s.id" :value="s.code || s.id">
-                                        {{ s.code ? `${s.code} - ` : '' }}{{ s.label }}
-                                    </option>
-                                </select>
-                            </div>
-
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Empresa Cliente (Tercero)</label>
-                                <select v-model="profileForm.samuel_client_tercero_id" class="form-select form-select-sm">
-                                    <option value="">Sin empresa cliente</option>
-                                    <option v-for="tc in catalogs.client_terceros ?? []" :key="tc.id" :value="tc.id">
-                                        {{ tc.label }}
-                                    </option>
-                                </select>
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Asesor Samuel</label>
-                                <select v-model="profileForm.samuel_advisor_tercero_id" class="form-select form-select-sm">
-                                    <option value="">Sin asesor</option>
-                                    <option v-for="adv in catalogs.advisors ?? []" :key="adv.id" :value="adv.id">
-                                        {{ adv.label }}
-                                    </option>
-                                </select>
-                            </div>
-
-                            <div class="col-md-2">
-                                <label class="form-label mb-1">Riesgo ARL (0–5) *</label>
-                                <select v-model="profileForm.arl_risk_class" class="form-select form-select-sm">
-                                    <option value="">Seleccione...</option>
-                                    <option value="0">0 (0.000%)</option>
-                                    <option value="1">1 (0.522%)</option>
-                                    <option value="2">2 (1.044%)</option>
-                                    <option value="3">3 (2.436%)</option>
-                                    <option value="4">4 (4.350%)</option>
-                                    <option value="5">5 (6.960%)</option>
-                                </select>
-                            </div>
-                            <div class="col-md-2">
-                                <label class="form-label mb-1">Valor IBC (COP) *</label>
-                                <input v-model="profileForm.ibc_cop" type="number" min="0" class="form-control form-control-sm" />
-                            </div>
-                            <div class="col-md-2">
-                                <label class="form-label mb-1">Vr. Administración *</label>
-                                <input v-model="profileForm.admin_fee_cop" type="number" min="0" class="form-control form-control-sm" />
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Tipo periodo cobro</label>
-                                <select v-model="profileForm.billing_period_type" class="form-select form-select-sm">
-                                    <option value="100">VIGENTE (Mes actual)</option>
-                                    <option value="101">VENCIDO (Mes vencido)</option>
-                                </select>
-                            </div>
-                            <div class="col-md-3 d-flex align-items-end gap-3 pb-1">
-                                <div class="form-check form-switch mb-0">
-                                    <input id="pila-eps" v-model="profileForm.eps_enabled" class="form-check-input" type="checkbox" />
-                                    <label class="form-check-label" for="pila-eps">EPS</label>
-                                </div>
-                                <div class="form-check form-switch mb-0">
-                                    <input id="pila-afp" v-model="profileForm.afp_enabled" class="form-check-input" type="checkbox" />
-                                    <label class="form-check-label" for="pila-afp">AFP</label>
-                                </div>
-                                <div class="form-check form-switch mb-0">
-                                    <input id="pila-ccf" v-model="profileForm.ccf_enabled" class="form-check-input" type="checkbox" />
-                                    <label class="form-check-label" for="pila-ccf">CCF</label>
-                                </div>
-                            </div>
-
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Teléfono fijo</label>
-                                <input v-model="profileForm.landline_phone" type="tel" class="form-control form-control-sm" />
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Contacto emergencia (Nombre)</label>
-                                <input v-model="profileForm.emergency_contact_name" type="text" class="form-control form-control-sm" />
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Contacto emergencia (Tel.)</label>
-                                <input v-model="profileForm.emergency_contact_phone" type="tel" class="form-control form-control-sm" />
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label mb-1">Contacto emergencia (Cel.)</label>
-                                <input v-model="profileForm.emergency_contact_cell" type="tel" class="form-control form-control-sm" />
-                            </div>
-
-                            <div class="col-md-4">
-                                <label class="form-label mb-1">Cargo a desempeñar</label>
-                                <input v-model="profileForm.job_title" type="text" class="form-control form-control-sm" />
-                            </div>
-                            <div class="col-md-8">
-                                <label class="form-label mb-1">Observaciones (máx. 200 caracteres)</label>
-                                <input v-model="profileForm.notes" type="text" maxlength="200" class="form-control form-control-sm" />
-                            </div>
+                                >
+                                    {{
+                                        lookupResult.match_state === 'both'
+                                            ? `Vinculado (${lookupResult.samuel?.status || 'AFILIADO'})`
+                                            : lookupResult.match_state === 'samuel_only'
+                                              ? `Existe en Samuel (${lookupResult.samuel?.status || 'AFILIADO'})`
+                                              : 'Solo en Consultora DH'
+                                    }}
+                                </span>
+                                <span
+                                    v-if="lookupResult.readiness"
+                                    class="cdh-badge"
+                                    :class="lookupResult.readiness.ready ? 'cdh-badge--success' : 'cdh-badge--warning'"
+                                >
+                                    PILA {{ lookupResult.readiness.completion_pct }}%
+                                </span>
+                            </p>
                         </div>
 
-                        <div class="d-flex justify-content-end gap-2 mt-3">
-                            <button type="button" class="btn btn-sm btn-outline-secondary" @click="showProfileEditor = false">
-                                Cancelar
-                            </button>
-                            <AppButton type="submit" size="sm" :loading="savingProfile">
-                                Guardar perfil PILA en Consultora DH
+                        <div class="d-flex flex-wrap gap-2">
+                            <AppButton
+                                v-if="lookupResult.match_state === 'samuel_only' && canOperate"
+                                size="sm"
+                                :loading="importBusy"
+                                @click="importFromSamuel"
+                            >
+                                <i class="bi bi-download me-1" />Importar a Consultora DH
                             </AppButton>
-                        </div>
-                    </form>
-                </div>
-            </div>
-        </section>
-
-        <!-- ==================== TAB 2: AFILIACIONES Y ALINEACION ==================== -->
-        <section v-else-if="activeTab === 'afiliaciones'">
-            <div class="card border-0 shadow-sm mb-3">
-                <div class="card-body py-2 px-3 d-flex flex-wrap align-items-center justify-content-between gap-2 small">
-                    <div>
-                        <div class="fw-semibold">
-                            <i class="bi bi-arrow-repeat text-primary me-1" />
-                            Alineación Total Automática: Consultora DH ↔ Samuel (Solo lectura en Samuel)
-                        </div>
-                        <div class="text-body-secondary">
-                            Alinea clientes activos, empresas, afiliaciones EPS/ARL/CCF/AFP, periodos, obligaciones, pagos (90 días) y planillas sin tocar ni borrar clientes históricos.
+                            <AppButton
+                                v-else-if="lookupResult.match_state === 'both' && lookupResult.diff.length > 0 && canOperate"
+                                size="sm"
+                                variant="secondary"
+                                :loading="importBusy"
+                                @click="importFromSamuel"
+                            >
+                                <i class="bi bi-arrow-repeat me-1" />Sincronizar datos
+                            </AppButton>
+                            <RouterLink
+                                v-if="lookupResult.local"
+                                :to="{ name: 'clients.show', params: { id: lookupResult.local.id } }"
+                                class="cdh-btn cdh-btn--secondary btn btn-sm"
+                            >
+                                Abrir ficha completa
+                            </RouterLink>
                         </div>
                     </div>
-                    <AppButton
-                        v-if="canOperate"
-                        size="sm"
-                        class="w-100 w-sm-auto"
-                        :loading="aligning"
-                        @click="runAlignment"
-                    >
-                        <i class="bi bi-diagram-3 me-1" />
-                        Alinear Todo (DH ↔ Samuel)
-                    </AppButton>
-                </div>
-                <div v-if="alignSummary" class="card-footer bg-success-subtle py-2 px-3 small">
-                    <strong>Alineación total completada ({{ alignSummary.duration_ms }} ms):</strong>
-                    {{ alignSummary.clients_matched }}/{{ alignSummary.clients_total }} clientes vinculados
-                    <template v-if="alignSummary.clients_created"> (+{{ alignSummary.clients_created }} activos importados)</template> ·
-                    {{ alignSummary.companies_matched }} empresas ·
-                    {{ alignSummary.entities_matched }} entidades SS ·
-                    {{ alignSummary.assignments_synced ?? 0 }} relaciones empresa ·
-                    {{ alignSummary.affiliations_synced ?? 0 }} afiliaciones SS
-                    <template v-if="alignSummary.operations">
-                        · <strong>{{ alignSummary.operations.payments_synced }} pagos</strong> ·
-                        <strong>{{ alignSummary.operations.allocations_created }} imputaciones</strong> ·
-                        <strong>{{ alignSummary.operations.pending_obligations_created }} pendientes mes actual</strong> ·
-                        <strong>{{ alignSummary.operations.planillas_synced }} planillas</strong>
-                    </template>
-                </div>
-            </div>
 
-            <div class="card border-0 shadow-sm">
-                <div class="card-header bg-transparent d-flex flex-wrap align-items-center justify-content-between gap-2">
-                    <span class="fw-semibold">Preparación de Clientes para Samuel Empresarial</span>
-                    <div class="d-flex flex-wrap gap-2">
-                        <input
-                            v-model="queueSearch"
-                            type="search"
-                            class="form-control form-control-sm"
-                            style="width: 220px"
-                            placeholder="Buscar cédula o nombre..."
-                            @keyup.enter="loadClientQueue"
-                        />
-                        <select v-model="queueFilter" class="form-select form-select-sm" style="width: 170px" @change="loadClientQueue">
-                            <option value="all">Todos</option>
-                            <option value="linked">Vinculados a Samuel</option>
-                            <option value="unlinked">Sin vincular</option>
-                            <option value="ready">Listos (100%)</option>
-                            <option value="incomplete">Con campos faltantes</option>
-                        </select>
-                        <button type="button" class="btn btn-sm btn-outline-primary" @click="loadClientQueue">
-                            Filtrar
+                    <!-- Clean Sub-Tabs inside Consulta 360° (Zero button clutter!) -->
+                    <div class="cdh-tabs mb-3" role="tablist" aria-label="Detalle del afiliado">
+                        <button
+                            type="button"
+                            role="tab"
+                            class="cdh-tab"
+                            :aria-selected="activeSubTab === 'resumen'"
+                            @click="activeSubTab = 'resumen'"
+                        >
+                            Resumen
+                        </button>
+                        <button
+                            v-if="lookupResult.local"
+                            type="button"
+                            role="tab"
+                            class="cdh-tab"
+                            :aria-selected="activeSubTab === 'pila'"
+                            @click="activeSubTab = 'pila'"
+                        >
+                            Datos PILA
+                            <span
+                                v-if="lookupResult.readiness && !lookupResult.readiness.ready"
+                                class="cdh-badge cdh-badge--warning ms-1"
+                            >
+                                {{ lookupResult.readiness.missing.length }}
+                            </span>
+                        </button>
+                        <button
+                            v-if="lookupResult.local"
+                            type="button"
+                            role="tab"
+                            class="cdh-tab"
+                            :aria-selected="activeSubTab === 'tramite'"
+                            @click="activeSubTab = 'tramite'"
+                        >
+                            Trámite y ARL
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            class="cdh-tab"
+                            :aria-selected="activeSubTab === 'documentos'"
+                            @click="activeSubTab = 'documentos'"
+                        >
+                            Documentos PDF
+                            <span
+                                v-if="lookupResult.samuel?.document_slots"
+                                class="cdh-badge cdh-badge--neutral ms-1"
+                            >
+                                {{ lookupResult.samuel.document_slots.uploaded_count }}/{{ lookupResult.samuel.document_slots.total_slots }}
+                            </span>
                         </button>
                     </div>
-                </div>
-                <AppLoading v-if="queueLoading" label="Cargando clientes..." />
-                <div v-else class="table-responsive">
-                    <table class="table table-hover align-middle mb-0 small">
-                        <thead class="table-light">
-                            <tr>
-                                <th>Documento</th>
-                                <th>Cliente</th>
-                                <th>Empresa DH</th>
-                                <th>Estado Samuel</th>
-                                <th>Preparación PILA</th>
-                                <th class="text-end">Acción</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr v-for="c in clientQueue" :key="c.id">
-                                <td class="font-monospace">{{ c.document_type }} {{ c.document_number }}</td>
-                                <td class="fw-semibold">{{ c.full_name }}</td>
-                                <td>{{ c.company_name || '—' }}</td>
-                                <td>
-                                    <span class="badge" :class="c.linked ? 'text-bg-success' : 'text-bg-secondary'">
-                                        {{ c.linked ? `Vinculado (#${c.samuel_id})` : 'No vinculado' }}
-                                    </span>
-                                </td>
-                                <td style="min-width: 150px">
-                                    <div class="d-flex align-items-center gap-2">
-                                        <div class="progress flex-grow-1" style="height: 6px">
+
+                    <!-- SUB-TAB 1: RESUMEN -->
+                    <div v-if="activeSubTab === 'resumen'">
+                        <div class="row g-3 mb-3">
+                            <div class="col-12 col-lg-6">
+                                <article class="cdh-card h-100">
+                                    <header class="cdh-card__header d-flex align-items-center justify-content-between">
+                                        <h3 class="cdh-card__title mb-0">Consultora DH</h3>
+                                        <span v-if="lookupResult.local" class="cdh-badge cdh-badge--neutral">
+                                            {{ lookupResult.local.status === 'active' ? 'Activo' : 'Inactivo' }}
+                                        </span>
+                                    </header>
+                                    <div class="cdh-card__body small">
+                                        <template v-if="lookupResult.local">
+                                            <dl class="row mb-2">
+                                                <dt class="col-4 text-body-secondary">Celular / Correo</dt>
+                                                <dd class="col-8 mb-1">
+                                                    {{ lookupResult.local.phone || '—' }} · {{ lookupResult.local.email || '—' }}
+                                                </dd>
+                                                <dt class="col-4 text-body-secondary">Dirección</dt>
+                                                <dd class="col-8 mb-1">{{ lookupResult.local.address || '—' }}</dd>
+                                                <dt class="col-4 text-body-secondary">Empresa activa</dt>
+                                                <dd class="col-8 mb-1">
+                                                    {{ lookupResult.local.active_companies[0]?.company_name || 'Sin empresa asignada' }}
+                                                </dd>
+                                                <dt class="col-4 text-body-secondary">Afiliaciones</dt>
+                                                <dd class="col-8 mb-1">
+                                                    <span
+                                                        v-for="af in lookupResult.local.active_affiliations"
+                                                        :key="af.id"
+                                                        class="cdh-badge cdh-badge--neutral me-1 mb-1"
+                                                    >
+                                                        {{ af.type }}: {{ af.entity_name }}
+                                                        <template v-if="af.arl_risk_class"> (R{{ af.arl_risk_class }})</template>
+                                                    </span>
+                                                    <span v-if="lookupResult.local.active_affiliations.length === 0" class="text-body-secondary">
+                                                        Sin afiliaciones activas
+                                                    </span>
+                                                </dd>
+                                            </dl>
+
+                                            <div v-if="lookupResult.readiness && lookupResult.readiness.missing.length > 0" class="alert alert-warning py-2 px-3 mb-2">
+                                                <div class="fw-semibold mb-1">
+                                                    Faltan {{ lookupResult.readiness.missing.length }} dato(s) en Datos PILA:
+                                                </div>
+                                                <div class="d-flex flex-wrap gap-1">
+                                                    <span
+                                                        v-for="m in lookupResult.readiness.missing"
+                                                        :key="m.field"
+                                                        class="cdh-badge cdh-badge--warning"
+                                                    >
+                                                        {{ m.label }}
+                                                    </span>
+                                                </div>
+                                            </div>
+
                                             <div
-                                                class="progress-bar"
-                                                :class="c.ready ? 'bg-success' : 'bg-warning'"
-                                                :style="{ width: `${c.completion_pct}%` }"
-                                            />
-                                        </div>
-                                        <span>{{ c.completion_pct }}%</span>
+                                                v-for="(w, idx) in lookupResult.readiness?.warnings ?? []"
+                                                :key="idx"
+                                                class="text-warning-emphasis mb-1"
+                                            >
+                                                <i class="bi bi-exclamation-triangle me-1" />{{ w.message }}
+                                            </div>
+                                        </template>
+                                        <AppEmptyState
+                                            v-else
+                                            icon="bi-person-x"
+                                            title="Aún no está en Consultora DH"
+                                            description="Impórtalo con un clic arriba para incorporarlo al directorio."
+                                        />
                                     </div>
-                                </td>
-                                <td class="text-end">
-                                    <button
-                                        type="button"
-                                        class="btn btn-sm btn-outline-primary"
-                                        @click="openClientInLookup(c)"
-                                    >
-                                        Revisar 360°
-                                    </button>
-                                </td>
-                            </tr>
-                            <tr v-if="clientQueue.length === 0">
-                                <td colspan="6" class="text-center text-body-secondary py-4">
-                                    No se encontraron clientes con ese filtro.
-                                </td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
+                                </article>
+                            </div>
+
+                            <div class="col-12 col-lg-6">
+                                <article class="cdh-card h-100">
+                                    <header class="cdh-card__header d-flex align-items-center justify-content-between">
+                                        <h3 class="cdh-card__title mb-0">Registro de Afiliación (Samuel)</h3>
+                                        <span v-if="lookupResult.samuel" class="cdh-badge cdh-badge--info">
+                                            {{ lookupResult.samuel.status }}
+                                        </span>
+                                    </header>
+                                    <div class="cdh-card__body small">
+                                        <template v-if="lookupResult.samuel">
+                                            <dl class="row mb-2">
+                                                <dt class="col-4 text-body-secondary">ID Registro</dt>
+                                                <dd class="col-8 cdh-mono mb-1">{{ lookupResult.samuel.summary.samuel_afda_id || '—' }}</dd>
+                                                <dt class="col-4 text-body-secondary">Celular / Correo</dt>
+                                                <dd class="col-8 mb-1">
+                                                    {{ lookupResult.samuel.summary.cell_phone || '—' }} · {{ lookupResult.samuel.summary.email || '—' }}
+                                                </dd>
+                                                <dt class="col-4 text-body-secondary">Dirección</dt>
+                                                <dd class="col-8 mb-1">{{ lookupResult.samuel.summary.address || '—' }}</dd>
+                                                <dt class="col-4 text-body-secondary">IBC / Admin</dt>
+                                                <dd class="col-8 mb-1">
+                                                    IBC: {{ lookupResult.samuel.summary.ibc_cop ? `$${Number(lookupResult.samuel.summary.ibc_cop).toLocaleString('es-CO')}` : '—' }}
+                                                    · Admin: {{ lookupResult.samuel.summary.admin_fee_cop ? `$${Number(lookupResult.samuel.summary.admin_fee_cop).toLocaleString('es-CO')}` : '—' }}
+                                                </dd>
+                                                <dt class="col-4 text-body-secondary">Cotizante PILA</dt>
+                                                <dd class="col-8 mb-1">
+                                                    Tipo {{ lookupResult.samuel.summary.pila_cotizante_type || '—' }}
+                                                    · Subtipo {{ lookupResult.samuel.summary.pila_subtipo_cotizante || '—' }}
+                                                    · Riesgo {{ lookupResult.samuel.summary.arl_risk_class ?? '—' }}
+                                                </dd>
+                                                <dt class="col-4 text-body-secondary">Recibos / PDFs</dt>
+                                                <dd class="col-8 mb-1">
+                                                    <div class="d-flex flex-wrap align-items-center gap-2">
+                                                        <span>{{ lookupResult.samuel.receipts_count }} recibo(s)</span>
+                                                        <button
+                                                            v-if="lookupResult.samuel.document_slots"
+                                                            type="button"
+                                                            class="btn btn-link btn-sm p-0 text-decoration-none"
+                                                            @click="activeSubTab = 'documentos'"
+                                                        >
+                                                            Ver {{ lookupResult.samuel.document_slots.uploaded_count }}/{{ lookupResult.samuel.document_slots.total_slots }} PDFs →
+                                                        </button>
+                                                    </div>
+                                                </dd>
+                                            </dl>
+                                        </template>
+                                        <AppEmptyState
+                                            v-else
+                                            icon="bi-person-vcard"
+                                            title="Aún sin afiliación radicada"
+                                            description="Completa los Datos PILA y radica desde la pestaña Trámite y ARL."
+                                        />
+                                    </div>
+                                </article>
+                            </div>
+                        </div>
+
+                        <!-- Field Differences (only when drift exists) -->
+                        <article v-if="lookupResult.diff.length > 0" class="cdh-card border-warning mb-3">
+                            <header class="cdh-card__header d-flex align-items-center justify-content-between">
+                                <h3 class="cdh-card__title mb-0">
+                                    Diferencias detectadas ({{ lookupResult.diff.length }})
+                                </h3>
+                                <AppButton v-if="canOperate" size="sm" variant="secondary" :loading="importBusy" @click="importFromSamuel">
+                                    Alinear con Samuel
+                                </AppButton>
+                            </header>
+                            <div class="cdh-table-wrap border-0 rounded-0">
+                                <table class="cdh-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Campo</th>
+                                            <th>Consultora DH</th>
+                                            <th>Registro de Afiliación</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr v-for="d in lookupResult.diff" :key="d.field">
+                                            <td data-label="Campo" class="fw-semibold">{{ d.label }}</td>
+                                            <td data-label="Consultora DH">{{ d.local || '—' }}</td>
+                                            <td data-label="Registro de Afiliación">{{ d.samuel || '—' }}</td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </article>
+
+                        <!-- BDUA / RUAF -->
+                        <article v-if="lookupResult.bdua" class="cdh-card mb-3">
+                            <header class="cdh-card__header">
+                                <h3 class="cdh-card__title mb-0">Resultado BDUA / RUAF</h3>
+                            </header>
+                            <div class="cdh-card__body small">
+                                <div v-if="lookupResult.bdua.error" class="text-warning-emphasis">
+                                    {{ lookupResult.bdua.error }}
+                                </div>
+                                <div v-else class="row g-2">
+                                    <div class="col-md-4"><strong>EPS (BDUA):</strong> {{ lookupResult.bdua.NombreEps || lookupResult.bdua.administradoraBDUA || 'No reportado' }}</div>
+                                    <div class="col-md-4"><strong>AFP (RUAF):</strong> {{ lookupResult.bdua.NombreAfp || lookupResult.bdua.administradoraRUAF || 'No reportado' }}</div>
+                                    <div class="col-md-4"><strong>Detalle:</strong> {{ lookupResult.bdua.message || 'Consulta completada' }}</div>
+                                </div>
+                            </div>
+                        </article>
+                    </div>
+
+                    <!-- SUB-TAB 2: DATOS PILA -->
+                    <article v-else-if="activeSubTab === 'pila' && lookupResult.local" class="cdh-card">
+                        <header class="cdh-card__header d-flex flex-wrap align-items-center justify-content-between gap-2">
+                            <div>
+                                <h3 class="cdh-card__title mb-0">Perfil PILA y Seguridad Social</h3>
+                                <p class="cdh-card__subtitle mb-0">
+                                    Completa o actualiza los datos obligatorios para radicación y planillas.
+                                </p>
+                            </div>
+                            <span
+                                v-if="lookupResult.readiness"
+                                class="cdh-badge"
+                                :class="lookupResult.readiness.ready ? 'cdh-badge--success' : 'cdh-badge--warning'"
+                            >
+                                {{ lookupResult.readiness.ready ? 'Completo (100%)' : `Completado ${lookupResult.readiness.completion_pct}%` }}
+                            </span>
+                        </header>
+
+                        <form class="cdh-card__body small" @submit.prevent="savePilaProfile">
+                            <div class="row g-3">
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Primer nombre *</label>
+                                    <input v-model="profileForm.first_name" type="text" class="form-control form-control-sm" :disabled="!canOperate" />
+                                </div>
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Segundo nombre</label>
+                                    <input v-model="profileForm.second_name" type="text" class="form-control form-control-sm" :disabled="!canOperate" />
+                                </div>
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Primer apellido *</label>
+                                    <input v-model="profileForm.first_last_name" type="text" class="form-control form-control-sm" :disabled="!canOperate" />
+                                </div>
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Segundo apellido</label>
+                                    <input v-model="profileForm.second_last_name" type="text" class="form-control form-control-sm" :disabled="!canOperate" />
+                                </div>
+
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Fecha nacimiento *</label>
+                                    <input v-model="profileForm.birth_date" type="date" class="form-control form-control-sm" :disabled="!canOperate" />
+                                </div>
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Fecha expedición doc. *</label>
+                                    <input v-model="profileForm.document_expedition_date" type="date" class="form-control form-control-sm" :disabled="!canOperate" />
+                                </div>
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Sexo *</label>
+                                    <select v-model="profileForm.sex_code" class="form-select form-select-sm" :disabled="!canOperate">
+                                        <option value="">Seleccione…</option>
+                                        <option v-for="s in catalogs.domain_3 ?? []" :key="s.id" :value="s.id">{{ s.label }}</option>
+                                        <option v-if="(catalogs.domain_3 ?? []).length === 0" value="14">FEMENINO</option>
+                                        <option v-if="(catalogs.domain_3 ?? []).length === 0" value="15">MASCULINO</option>
+                                    </select>
+                                </div>
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Celular *</label>
+                                    <input v-model="profileForm.phone" type="tel" class="form-control form-control-sm" :disabled="!canOperate" />
+                                </div>
+
+                                <div class="col-12 col-md-4">
+                                    <label class="cdh-form-label">Dirección (sin # ni -) *</label>
+                                    <input v-model="profileForm.address" type="text" class="form-control form-control-sm" :disabled="!canOperate" />
+                                    <div v-if="addressHasForbiddenChars" class="form-text text-warning-emphasis">
+                                        Se normalizará como: <strong>{{ sanitizedAddressPreview }}</strong>
+                                    </div>
+                                </div>
+                                <div class="col-6 col-md-2">
+                                    <label class="cdh-form-label">Barrio</label>
+                                    <input v-model="profileForm.neighborhood" type="text" class="form-control form-control-sm" :disabled="!canOperate" />
+                                </div>
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Departamento *</label>
+                                    <select v-model="profileForm.department_code" class="form-select form-select-sm" :disabled="!canOperate">
+                                        <option value="">Seleccione…</option>
+                                        <option v-for="d in catalogs.departments ?? []" :key="d.id" :value="d.id">{{ d.label }}</option>
+                                    </select>
+                                </div>
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Ciudad *</label>
+                                    <select v-model="profileForm.city_code" class="form-select form-select-sm" :disabled="loadingCities || !canOperate">
+                                        <option value="">{{ loadingCities ? 'Cargando…' : 'Seleccione…' }}</option>
+                                        <option v-for="c in cities" :key="c.external_id" :value="c.external_id">{{ c.label }}</option>
+                                    </select>
+                                </div>
+
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Plan comercial *</label>
+                                    <select v-model="profileForm.samuel_plan_id" class="form-select form-select-sm" :disabled="!canOperate">
+                                        <option value="">Seleccione…</option>
+                                        <option v-for="p in catalogs.plans ?? []" :key="p.id" :value="p.id">{{ p.label }}</option>
+                                    </select>
+                                </div>
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Empresa Planilla *</label>
+                                    <select v-model="profileForm.samuel_planilla_company_id" class="form-select form-select-sm" :disabled="!canOperate">
+                                        <option value="">Seleccione…</option>
+                                        <option v-for="ep in catalogs.planilla_companies ?? []" :key="ep.id" :value="ep.id">{{ ep.label }}</option>
+                                    </select>
+                                </div>
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Tipo cotizante PILA *</label>
+                                    <select v-model="profileForm.pila_cotizante_type" class="form-select form-select-sm" :disabled="!canOperate">
+                                        <option value="">Seleccione…</option>
+                                        <option v-for="c in cotizanteTypeOptions" :key="c.id" :value="c.code || c.id">
+                                            {{ c.code ? `${c.code} - ` : '' }}{{ c.label }}
+                                        </option>
+                                    </select>
+                                </div>
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Subtipo cotizante PILA *</label>
+                                    <select v-model="profileForm.pila_subtipo_cotizante" class="form-select form-select-sm" :disabled="!canOperate">
+                                        <option value="">Seleccione…</option>
+                                        <option v-for="s in subtipoCotizanteOptions" :key="s.id" :value="s.code || s.id">
+                                            {{ s.code ? `${s.code} - ` : '' }}{{ s.label }}
+                                        </option>
+                                    </select>
+                                </div>
+
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Empresa Cliente</label>
+                                    <select v-model="profileForm.samuel_client_tercero_id" class="form-select form-select-sm" :disabled="!canOperate">
+                                        <option value="">Sin empresa cliente</option>
+                                        <option v-for="tc in catalogs.client_terceros ?? []" :key="tc.id" :value="tc.id">{{ tc.label }}</option>
+                                    </select>
+                                </div>
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Asesor</label>
+                                    <select v-model="profileForm.samuel_advisor_tercero_id" class="form-select form-select-sm" :disabled="!canOperate">
+                                        <option value="">Sin asesor</option>
+                                        <option v-for="adv in catalogs.advisors ?? []" :key="adv.id" :value="adv.id">{{ adv.label }}</option>
+                                    </select>
+                                </div>
+                                <div class="col-6 col-md-2">
+                                    <label class="cdh-form-label">Riesgo ARL *</label>
+                                    <select v-model="profileForm.arl_risk_class" class="form-select form-select-sm" :disabled="!canOperate">
+                                        <option value="">Seleccione…</option>
+                                        <option value="0">0 (0.000%)</option>
+                                        <option value="1">1 (0.522%)</option>
+                                        <option value="2">2 (1.044%)</option>
+                                        <option value="3">3 (2.436%)</option>
+                                        <option value="4">4 (4.350%)</option>
+                                        <option value="5">5 (6.960%)</option>
+                                    </select>
+                                </div>
+                                <div class="col-6 col-md-2">
+                                    <label class="cdh-form-label">IBC (COP) *</label>
+                                    <input v-model="profileForm.ibc_cop" type="number" min="0" class="form-control form-control-sm" :disabled="!canOperate" />
+                                </div>
+                                <div class="col-6 col-md-2">
+                                    <label class="cdh-form-label">Admin (COP) *</label>
+                                    <input v-model="profileForm.admin_fee_cop" type="number" min="0" class="form-control form-control-sm" :disabled="!canOperate" />
+                                </div>
+
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Periodo cobro</label>
+                                    <select v-model="profileForm.billing_period_type" class="form-select form-select-sm" :disabled="!canOperate">
+                                        <option value="100">VIGENTE (Mes actual)</option>
+                                        <option value="101">VENCIDO (Mes vencido)</option>
+                                    </select>
+                                </div>
+                                <div class="col-12 col-md-5 d-flex align-items-end gap-4 pb-1">
+                                    <div class="form-check form-switch mb-0">
+                                        <input id="pila-eps" v-model="profileForm.eps_enabled" class="form-check-input" type="checkbox" :disabled="!canOperate" />
+                                        <label class="form-check-label" for="pila-eps">EPS</label>
+                                    </div>
+                                    <div class="form-check form-switch mb-0">
+                                        <input id="pila-afp" v-model="profileForm.afp_enabled" class="form-check-input" type="checkbox" :disabled="!canOperate" />
+                                        <label class="form-check-label" for="pila-afp">AFP (Pensión)</label>
+                                    </div>
+                                    <div class="form-check form-switch mb-0">
+                                        <input id="pila-ccf" v-model="profileForm.ccf_enabled" class="form-check-input" type="checkbox" :disabled="!canOperate" />
+                                        <label class="form-check-label" for="pila-ccf">CCF (Caja)</label>
+                                    </div>
+                                </div>
+                                <div class="col-12 col-md-4">
+                                    <label class="cdh-form-label">Cargo</label>
+                                    <input v-model="profileForm.job_title" type="text" class="form-control form-control-sm" :disabled="!canOperate" />
+                                </div>
+
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Correo electrónico</label>
+                                    <input v-model="profileForm.email" type="email" class="form-control form-control-sm" :disabled="!canOperate" />
+                                </div>
+                                <div class="col-6 col-md-3">
+                                    <label class="cdh-form-label">Contacto emergencia</label>
+                                    <input v-model="profileForm.emergency_contact_name" type="text" class="form-control form-control-sm" :disabled="!canOperate" />
+                                </div>
+                                <div class="col-12 col-md-6">
+                                    <label class="cdh-form-label">Observaciones (máx. 200)</label>
+                                    <input v-model="profileForm.notes" type="text" maxlength="200" class="form-control form-control-sm" :disabled="!canOperate" />
+                                </div>
+                            </div>
+
+                            <div v-if="canOperate" class="d-flex justify-content-end gap-2 mt-3 pt-3 border-top">
+                                <AppButton type="submit" size="sm" :loading="savingProfile">
+                                    Guardar datos PILA
+                                </AppButton>
+                            </div>
+                        </form>
+                    </article>
+
+                    <!-- SUB-TAB 3: TRAMITE Y ARL -->
+                    <SamuelAffiliationActions
+                        v-else-if="activeSubTab === 'tramite' && lookupResult.local"
+                        mode="tramite"
+                        :client-id="lookupResult.local.id"
+                        :client-name="lookupDisplayName"
+                        :document-number="lookupDocumentNumber"
+                        :can-operate="canOperate"
+                        :is-linked-in-samuel="lookupResult.samuel?.status === 'AFILIADO'"
+                        :readiness="lookupResult.readiness"
+                        :payment-methods="catalogs.domain_15 ?? []"
+                        :document-slots="lookupResult.samuel?.document_slots ?? null"
+                        @updated="runLookup"
+                    />
+
+                    <!-- SUB-TAB 4: DOCUMENTOS PDF -->
+                    <SamuelAffiliationActions
+                        v-else-if="activeSubTab === 'documentos'"
+                        mode="documentos"
+                        :client-id="lookupResult.local?.id ?? null"
+                        :client-name="lookupDisplayName"
+                        :document-number="lookupDocumentNumber"
+                        :can-operate="canOperate"
+                        :is-linked-in-samuel="lookupResult.samuel?.status === 'AFILIADO'"
+                        :readiness="lookupResult.readiness"
+                        :payment-methods="catalogs.domain_15 ?? []"
+                        :document-slots="lookupResult.samuel?.document_slots ?? null"
+                        @updated="runLookup"
+                    />
+                </template>
             </div>
         </section>
 
-        <!-- ==================== TAB 3: RECAUDO / PAGOS ==================== -->
+        <!-- ==================== TAB 2: AFILIADOS (LIVE FILTERBAR) ==================== -->
+        <section v-else-if="activeTab === 'afiliaciones'">
+            <FilterBar
+                label="Filtrar afiliados"
+                :active-count="queueActiveCount"
+                :has-filters="queueHasFilters"
+                class="mb-3"
+                @clear="clearQueueFilters"
+            >
+                <template #search>
+                    <label class="cdh-form-label" for="samuel-queue-search">Buscar afiliado</label>
+                    <input
+                        id="samuel-queue-search"
+                        v-model="queueSearch"
+                        type="search"
+                        class="form-control form-control-sm"
+                        placeholder="Filtra al vuelo por cédula o nombre…"
+                        autocomplete="off"
+                    />
+                </template>
+
+                <div class="cdh-filters__field">
+                    <label class="cdh-form-label" for="samuel-queue-filter">Estado de afiliación</label>
+                    <select id="samuel-queue-filter" v-model="queueFilter" class="form-select form-select-sm">
+                        <option value="all">Todos</option>
+                        <option value="linked">Vinculados</option>
+                        <option value="unlinked">Sin vincular</option>
+                        <option value="ready">Listos para afiliar (100%)</option>
+                        <option value="incomplete">Con campos faltantes</option>
+                    </select>
+                </div>
+            </FilterBar>
+
+            <AppLoading v-if="queueLoading && clientQueue.length === 0" label="Cargando afiliados..." />
+
+            <AppEmptyState
+                v-else-if="clientQueue.length === 0"
+                icon="bi-people"
+                title="Sin coincidencias"
+                description="Prueba con otro nombre o número de documento, o limpia el filtro."
+                :action-label="queueHasFilters ? 'Limpiar filtros' : undefined"
+                @action="clearQueueFilters"
+            />
+
+            <div v-else class="cdh-table-wrap">
+                <table class="cdh-table">
+                    <thead>
+                        <tr>
+                            <th>Documento</th>
+                            <th>Afiliado</th>
+                            <th>Empresa</th>
+                            <th>Estado</th>
+                            <th>Preparación PILA</th>
+                            <th class="text-end">Acción</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="c in clientQueue" :key="c.id">
+                            <td data-label="Documento">
+                                <span class="cdh-mono">{{ c.document_type }} {{ c.document_number }}</span>
+                            </td>
+                            <td data-label="Afiliado">
+                                <button
+                                    type="button"
+                                    class="btn btn-link p-0 text-start fw-semibold text-decoration-none"
+                                    @click="openClientInLookup(c)"
+                                >
+                                    {{ c.full_name }}
+                                </button>
+                            </td>
+                            <td data-label="Empresa">{{ c.company_name || '—' }}</td>
+                            <td data-label="Estado">
+                                <span
+                                    class="cdh-badge"
+                                    :class="c.linked ? 'cdh-badge--success' : 'cdh-badge--neutral'"
+                                >
+                                    {{ c.linked ? `Vinculado (#${c.samuel_id})` : 'Sin vincular' }}
+                                </span>
+                            </td>
+                            <td data-label="Preparación PILA" style="min-width: 150px">
+                                <div class="d-flex align-items-center gap-2">
+                                    <div class="progress flex-grow-1" style="height: 6px">
+                                        <div
+                                            class="progress-bar"
+                                            :class="c.ready ? 'bg-success' : 'bg-warning'"
+                                            :style="{ width: `${c.completion_pct}%` }"
+                                        />
+                                    </div>
+                                    <span class="small">{{ c.completion_pct }}%</span>
+                                </div>
+                            </td>
+                            <td data-label="Acción" class="text-end">
+                                <button
+                                    type="button"
+                                    class="cdh-link btn btn-link btn-sm p-0 text-decoration-none"
+                                    @click="openClientInLookup(c)"
+                                >
+                                    Ver 360° →
+                                </button>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- ==================== TAB 3: RECAUDO Y PAGOS ==================== -->
         <section v-else-if="activeTab === 'recaudo'">
             <SamuelRecaudoPanel
                 :can-operate="canOperate"
@@ -1437,20 +1602,103 @@ onMounted(async () => {
             />
         </section>
 
-        <!-- ==================== TAB 4: PARAMETRIZACION Y MAPEOS ==================== -->
+        <!-- ==================== TAB 5: INCAPACIDADES Y MORA ==================== -->
+        <section v-else-if="activeTab === 'incapacidades'" class="d-flex flex-column gap-3">
+            <article class="cdh-card">
+                <header class="cdh-card__header d-flex flex-wrap align-items-center justify-content-between gap-2">
+                    <div>
+                        <h3 class="cdh-card__title mb-0">Afiliados sin recaudo (Mora)</h3>
+                        <p class="cdh-card__subtitle mb-0">
+                            Selecciona un periodo para listar automáticamente y filtrar al vuelo.
+                        </p>
+                    </div>
+                    <div class="d-flex flex-wrap gap-2">
+                        <input
+                            v-if="delinquentRows.length > 0"
+                            v-model="delinquentSearch"
+                            type="search"
+                            class="form-control form-control-sm"
+                            style="width: 210px"
+                            placeholder="Filtrar nombre, cédula o empresa…"
+                        />
+                        <select v-model="delinquentPeriod" class="form-select form-select-sm" style="width: 160px">
+                            <option value="">Periodo…</option>
+                            <option v-for="p in catalogs.periods ?? []" :key="p.id" :value="p.id">{{ p.label }}</option>
+                        </select>
+                    </div>
+                </header>
+                <div class="cdh-card__body small">
+                    <AppLoading v-if="delinquentLoading" label="Consultando mora del periodo..." />
+                    <div v-else-if="filteredDelinquentRows.length > 0" class="cdh-table-wrap" style="max-height: 280px; overflow-y: auto">
+                        <table class="cdh-table">
+                            <thead>
+                                <tr>
+                                    <th>Afiliado</th>
+                                    <th>Documento</th>
+                                    <th>Empresa</th>
+                                    <th class="text-end">Cuota</th>
+                                    <th class="text-end">Acción</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="(d, idx) in filteredDelinquentRows.slice(0, 50)" :key="idx">
+                                    <td data-label="Afiliado" class="fw-semibold">{{ formatDelinquentName(d) }}</td>
+                                    <td data-label="Documento" class="cdh-mono">{{ d.afda_numeroidentificacion || d.identificacion || '—' }}</td>
+                                    <td data-label="Empresa">{{ d.empplanilla || '—' }}</td>
+                                    <td data-label="Cuota" class="text-end">
+                                        {{ d.v_cuenta ? `$${Number(d.v_cuenta).toLocaleString('es-CO')}` : '—' }}
+                                    </td>
+                                    <td data-label="Acción" class="text-end">
+                                        <button
+                                            type="button"
+                                            class="btn btn-link btn-sm p-0 text-decoration-none"
+                                            @click="openDelinquentInLookup(d)"
+                                        >
+                                            Ver 360° →
+                                        </button>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <p v-else class="text-body-secondary mb-0">
+                        {{ delinquentPeriod ? 'Sin afiliados pendientes de recaudo con ese filtro.' : 'Selecciona un periodo arriba para ver la cartera pendiente.' }}
+                    </p>
+                </div>
+            </article>
+
+            <SamuelIncapacidadesPanel
+                :can-operate="canOperate"
+                :incapacity-types="catalogs.domain_6 ?? []"
+                :external-causes="catalogs.domain_24 ?? []"
+                :incapacity-statuses="catalogs.domain_25 ?? []"
+            />
+        </section>
+
+        <!-- ==================== TAB 6: CONFIGURACION Y MAPEOS ==================== -->
         <section v-else-if="activeTab === 'parametrizacion'">
             <div class="row g-3">
-                <!-- Connection Credentials & Test -->
                 <div class="col-12 col-lg-6">
-                    <div class="card border-0 shadow-sm h-100">
-                        <div class="card-header bg-transparent fw-semibold">
-                            <i class="bi bi-key me-1 text-primary" />
-                            Conexión y Credenciales Cifradas
-                        </div>
-                        <div class="card-body small">
+                    <article class="cdh-card h-100">
+                        <header class="cdh-card__header d-flex align-items-center justify-content-between">
+                            <div>
+                                <h3 class="cdh-card__title mb-0">Conexión y Catálogos</h3>
+                                <p class="cdh-card__subtitle mb-0">
+                                    Credenciales cifradas y actualización de catálogos oficiales.
+                                </p>
+                            </div>
+                            <span
+                                v-if="overview"
+                                class="cdh-badge"
+                                :class="overview.connection.configured ? 'cdh-badge--success' : 'cdh-badge--warning'"
+                            >
+                                {{ overview.connection.configured ? 'Configurada' : 'Pendiente' }}
+                            </span>
+                        </header>
+                        <div class="cdh-card__body small">
                             <form class="row g-2" @submit.prevent="saveSettings">
                                 <div class="col-12">
-                                    <label class="form-label mb-1">URL base de Samuel</label>
+                                    <label class="cdh-form-label">URL base</label>
                                     <input
                                         v-model="settingsForm.base_url"
                                         type="url"
@@ -1459,10 +1707,10 @@ onMounted(async () => {
                                     />
                                 </div>
                                 <div class="col-md-6">
-                                    <label class="form-label mb-1">
+                                    <label class="cdh-form-label">
                                         Usuario
                                         <span v-if="overview?.connection.username_masked" class="text-body-secondary">
-                                            (actual: {{ overview.connection.username_masked }})
+                                            ({{ overview.connection.username_masked }})
                                         </span>
                                     </label>
                                     <input
@@ -1474,7 +1722,7 @@ onMounted(async () => {
                                     />
                                 </div>
                                 <div class="col-md-6">
-                                    <label class="form-label mb-1">Clave (cifrada en BD)</label>
+                                    <label class="cdh-form-label">Clave</label>
                                     <input
                                         v-model="settingsForm.password"
                                         type="password"
@@ -1495,16 +1743,16 @@ onMounted(async () => {
                                         :loading="testingConnection"
                                         @click="runConnectionTest"
                                     >
-                                        Probar conexión LIVE
+                                        Probar conexión
                                     </AppButton>
                                     <AppButton
                                         type="button"
                                         size="sm"
-                                        variant="primary"
+                                        variant="secondary"
                                         :loading="syncingCatalogs"
                                         @click="runCatalogSync"
                                     >
-                                        Sincronizar catálogos
+                                        Actualizar catálogos ({{ overview?.catalogs.total_items ?? 0 }})
                                     </AppButton>
                                 </div>
                             </form>
@@ -1515,38 +1763,35 @@ onMounted(async () => {
 
                             <div v-if="connectionTestResult?.ok" class="alert alert-success mt-3 mb-0">
                                 <div class="fw-semibold">
-                                    Conectado a {{ connectionTestResult.aliado.razon_social }}
-                                    ({{ connectionTestResult.latency_ms }} ms)
+                                    {{ connectionTestResult.aliado.razon_social }} ({{ connectionTestResult.latency_ms }} ms)
                                 </div>
                                 <div>
-                                    Aliada ID: <strong>{{ connectionTestResult.session.aliada_id }}</strong> ·
-                                    Prefijo recibo: <strong>{{ connectionTestResult.aliado.prefijo_recibo || 'RC' }}</strong> ·
-                                    Confirmación recibo obligatoria:
+                                    Aliada #{{ connectionTestResult.session.aliada_id }} ·
+                                    Prefijo: <strong>{{ connectionTestResult.aliado.prefijo_recibo || 'RC' }}</strong> ·
+                                    Confirmación recibo:
                                     <strong>{{ connectionTestResult.aliado.requiere_confirmacion_pago ? 'SÍ' : 'NO' }}</strong>
                                 </div>
                             </div>
 
                             <div v-if="syncResult" class="alert alert-info mt-3 mb-0">
-                                <strong>Catálogos sincronizados:</strong> {{ syncResult.total_items }} registros
-                                ({{ Object.keys(syncResult.catalogs).length }} catálogos).
+                                <strong>Catálogos actualizados:</strong> {{ syncResult.total_items }} registros.
                             </div>
                         </div>
-                    </div>
+                    </article>
                 </div>
 
-                <!-- Entity Mappings -->
                 <div class="col-12 col-lg-6">
-                    <div class="card border-0 shadow-sm h-100">
-                        <div class="card-header bg-transparent fw-semibold">
-                            <i class="bi bi-link-45deg me-1 text-success" />
-                            Equivalencias Consultora DH ↔ Samuel
-                        </div>
-                        <div class="card-body small">
+                    <article class="cdh-card h-100">
+                        <header class="cdh-card__header">
+                            <h3 class="cdh-card__title mb-0">Equivalencias de Empresas y Entidades</h3>
+                            <p class="cdh-card__subtitle mb-0">Vincula empresas y entidades locales con sus códigos oficiales.</p>
+                        </header>
+                        <div class="cdh-card__body small">
                             <form v-if="canManage && mappingsData" class="row g-2 mb-3" @submit.prevent="saveMapping">
                                 <div class="col-md-4">
                                     <select v-model="mappingForm.local_type" class="form-select form-select-sm">
-                                        <option value="company">Empresa DH</option>
-                                        <option value="social_security_entity">Entidad SS DH</option>
+                                        <option value="company">Empresa</option>
+                                        <option value="social_security_entity">Entidad SS</option>
                                     </select>
                                 </div>
                                 <div class="col-md-4">
@@ -1556,16 +1801,16 @@ onMounted(async () => {
                                             <option value="tercero_cliente">Tercero Cliente</option>
                                         </template>
                                         <template v-else>
-                                            <option value="eps">EPS Samuel</option>
-                                            <option value="arl">ARL Samuel</option>
-                                            <option value="ccf">CCF Samuel</option>
-                                            <option value="afp">AFP Samuel</option>
+                                            <option value="eps">EPS</option>
+                                            <option value="arl">ARL</option>
+                                            <option value="ccf">CCF</option>
+                                            <option value="afp">AFP</option>
                                         </template>
                                     </select>
                                 </div>
                                 <div class="col-md-4">
                                     <select v-model="mappingForm.local_id" class="form-select form-select-sm">
-                                        <option value="">Registro local...</option>
+                                        <option value="">Registro local…</option>
                                         <template v-if="mappingForm.local_type === 'company'">
                                             <option v-for="c in mappingsData.local_companies" :key="c.id" :value="String(c.id)">
                                                 {{ c.name }}
@@ -1580,7 +1825,7 @@ onMounted(async () => {
                                 </div>
                                 <div class="col-md-8">
                                     <select v-model="mappingForm.samuel_id" class="form-select form-select-sm">
-                                        <option value="">Equivalente en Samuel...</option>
+                                        <option value="">Equivalencia oficial…</option>
                                         <option v-for="opt in samuelMappingOptions" :key="opt.id" :value="opt.id">
                                             {{ opt.label }} (#{{ opt.id }})
                                         </option>
@@ -1594,19 +1839,19 @@ onMounted(async () => {
                             </form>
 
                             <AppLoading v-if="loadingMappings" label="Cargando equivalencias..." />
-                            <div v-else-if="mappingsData && mappingsData.mappings.length > 0" class="table-responsive" style="max-height: 220px">
-                                <table class="table table-sm mb-0">
+                            <div v-else-if="mappingsData && mappingsData.mappings.length > 0" class="cdh-table-wrap" style="max-height: 220px; overflow-y: auto">
+                                <table class="cdh-table">
                                     <thead>
                                         <tr>
                                             <th>Origen DH</th>
-                                            <th>Entidad Samuel</th>
+                                            <th>Equivalencia</th>
                                             <th />
                                         </tr>
                                     </thead>
                                     <tbody>
                                         <tr v-for="m in mappingsData.mappings" :key="m.id">
-                                            <td>{{ m.local_type }} #{{ m.local_id }}</td>
-                                            <td>{{ m.samuel_entity }}: {{ m.samuel_label || m.samuel_id }}</td>
+                                            <td data-label="Origen DH">{{ m.local_type }} #{{ m.local_id }}</td>
+                                            <td data-label="Equivalencia">{{ m.samuel_entity }}: {{ m.samuel_label || m.samuel_id }}</td>
                                             <td class="text-end">
                                                 <button
                                                     v-if="canManage"
@@ -1625,69 +1870,18 @@ onMounted(async () => {
                                 Aún no hay equivalencias configuradas.
                             </p>
                         </div>
-                    </div>
+                    </article>
                 </div>
 
-                <!-- Fase 5: Morosos Sin Recaudo & Incapacidades -->
+                <!-- Operational Audit Log -->
                 <div class="col-12">
-                    <div class="card border-0 shadow-sm h-100">
-                        <div class="card-header bg-transparent d-flex flex-wrap align-items-center justify-content-between gap-2 small">
-                            <span class="fw-semibold">
-                                <i class="bi bi-exclamation-diamond text-warning me-1" />
-                                Afiliados Sin Recaudo (Morosos Samuel)
-                            </span>
-                            <div class="d-flex flex-wrap gap-1">
-                                <select v-model="delinquentPeriod" class="form-select form-select-sm" style="width: 140px">
-                                    <option value="">Periodo...</option>
-                                    <option v-for="p in catalogs.periods ?? []" :key="p.id" :value="p.id">{{ p.label }}</option>
-                                </select>
-                                <button type="button" class="btn btn-sm btn-outline-primary" :disabled="delinquentLoading || !delinquentPeriod" @click="loadDelinquents">
-                                    Consultar
-                                </button>
-                            </div>
-                        </div>
-                        <div class="card-body small" style="max-height: 220px; overflow-y: auto">
-                            <div v-if="delinquentRows.length > 0">
-                                <div class="text-body-secondary mb-2">{{ delinquentRows.length }} afiliados sin recaudo en {{ delinquentPeriod }}:</div>
-                                <ul class="list-group list-group-flush">
-                                    <li v-for="(d, idx) in delinquentRows.slice(0, 25)" :key="idx" class="list-group-item px-0 py-1 d-flex flex-wrap justify-content-between gap-2">
-                                        <span>
-                                            <strong>{{ formatDelinquentName(d) }}</strong>
-                                            <span v-if="d.empplanilla" class="text-body-secondary"> · {{ d.empplanilla }}</span>
-                                        </span>
-                                        <span class="font-monospace text-body-secondary">
-                                            {{ d.afda_numeroidentificacion || d.identificacion || '—' }}
-                                            <template v-if="d.v_cuenta"> · ${{ Number(d.v_cuenta).toLocaleString('es-CO') }}</template>
-                                        </span>
-                                    </li>
-                                </ul>
-                            </div>
-                            <p v-else class="text-body-secondary mb-0">
-                                Selecciona un periodo para consultar afiliados pendientes de recaudo en Samuel.
-                            </p>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="col-12">
-                    <SamuelIncapacidadesPanel
-                        :can-operate="canOperate"
-                        :incapacity-types="catalogs.domain_6 ?? []"
-                        :external-causes="catalogs.domain_24 ?? []"
-                        :incapacity-statuses="catalogs.domain_25 ?? []"
-                    />
-                </div>
-
-                <!-- Recent Sync Logs -->
-                <div class="col-12">
-                    <div class="card border-0 shadow-sm">
-                        <div class="card-header bg-transparent fw-semibold small">
-                            <i class="bi bi-journal-text me-1" />
-                            Últimas operaciones con Samuel Empresarial
-                        </div>
-                        <div class="table-responsive">
-                            <table class="table table-sm align-middle mb-0 small">
-                                <thead class="table-light">
+                    <article class="cdh-card">
+                        <header class="cdh-card__header">
+                            <h3 class="cdh-card__title mb-0">Bitácora de operaciones recientes</h3>
+                        </header>
+                        <div class="cdh-table-wrap border-0 rounded-0">
+                            <table class="cdh-table">
+                                <thead>
                                     <tr>
                                         <th>Operación</th>
                                         <th>Método</th>
@@ -1699,19 +1893,19 @@ onMounted(async () => {
                                 </thead>
                                 <tbody>
                                     <tr v-for="log in overview?.recent_logs ?? []" :key="log.id">
-                                        <td class="font-monospace">{{ log.operation }}</td>
-                                        <td>{{ log.http_method }}</td>
-                                        <td>
+                                        <td data-label="Operación" class="cdh-mono">{{ log.operation }}</td>
+                                        <td data-label="Método">{{ log.http_method }}</td>
+                                        <td data-label="Estado">
                                             <span
-                                                class="badge"
-                                                :class="log.status === 'success' ? 'text-bg-success' : 'text-bg-danger'"
+                                                class="cdh-badge"
+                                                :class="log.status === 'success' ? 'cdh-badge--success' : 'cdh-badge--danger'"
                                             >
                                                 {{ log.status }} ({{ log.http_status ?? '—' }})
                                             </span>
                                         </td>
-                                        <td>{{ log.latency_ms ?? 0 }} ms</td>
-                                        <td>{{ log.user_name || 'Sistema' }}</td>
-                                        <td class="text-body-secondary">{{ log.created_at || '—' }}</td>
+                                        <td data-label="Latencia">{{ log.latency_ms ?? 0 }} ms</td>
+                                        <td data-label="Usuario">{{ log.user_name || 'Sistema' }}</td>
+                                        <td data-label="Fecha" class="text-body-secondary">{{ log.created_at || '—' }}</td>
                                     </tr>
                                     <tr v-if="(overview?.recent_logs ?? []).length === 0">
                                         <td colspan="6" class="text-center text-body-secondary py-3">
@@ -1721,28 +1915,47 @@ onMounted(async () => {
                                 </tbody>
                             </table>
                         </div>
-                    </div>
+                    </article>
                 </div>
             </div>
         </section>
-    </div>
+    </section>
 </template>
 
 <style scoped>
-.samuel-tabs-scroll {
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
+.samuel-suggestions {
+    position: absolute;
+    left: 0.25rem;
+    right: 0.25rem;
+    top: calc(100% + 2px);
+    z-index: 1050;
+    background: var(--cdh-surface, #fff);
+    border: 1px solid var(--cdh-border, #e2e8f0);
+    border-radius: 0.5rem;
+    max-height: 280px;
+    overflow-y: auto;
 }
 
-.samuel-tabs-scroll::-webkit-scrollbar {
-    display: none;
-}
-
-.samuel-tabs-scroll .nav-link {
-    min-height: 42px;
-    display: inline-flex;
+.samuel-suggestions__item {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    padding: 0.55rem 0.75rem;
+    text-align: left;
+    display: flex;
     align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    border-bottom: 1px solid var(--cdh-border, #f1f5f9);
+    cursor: pointer;
+}
+
+.samuel-suggestions__item:last-child {
+    border-bottom: 0;
+}
+
+.samuel-suggestions__item:hover {
+    background: var(--cdh-surface-subtle, #f8fafc);
 }
 
 .samuel-hub :deep(select.form-select) {

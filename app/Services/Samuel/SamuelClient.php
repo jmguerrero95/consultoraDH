@@ -333,6 +333,48 @@ final class SamuelClient
     }
 
     /**
+     * Fetch a binary file (such as an affiliate support PDF under `PrySamuelOperativo/Public/DocuAfi/...`)
+     * using the authenticated Samuel session. Never exposes credentials or raw HTTP endpoints to the browser.
+     *
+     * @return array{contents: string, content_type: string}|null
+     */
+    public function fetchBinary(string $relativePath, ?User $actor = null, string $operation = 'file.preview'): ?array
+    {
+        $session = $this->authenticate(false, $actor);
+        $endpoint = ltrim($relativePath, '/');
+        $url = $this->baseUrl().$endpoint;
+        $started = microtime(true);
+
+        try {
+            $response = $this->buildPendingRequest($session, 20)->get($url);
+            if (in_array($response->status(), [401, 403], true)) {
+                $session = $this->authenticate(true, $actor);
+                $response = $this->buildPendingRequest($session, 20)->get($url);
+            }
+        } catch (ConnectionException) {
+            $this->logCall($actor, $operation, $endpoint, 'GET', 'failed', null, $started, 'No se pudo descargar el soporte desde Samuel.');
+
+            return null;
+        }
+
+        if (! $response->successful()) {
+            return null;
+        }
+
+        $body = $response->body();
+        if ($body === '') {
+            return null;
+        }
+
+        $this->logCall($actor, $operation, $endpoint, 'GET', 'success', $response->status(), $started);
+
+        return [
+            'contents' => $body,
+            'content_type' => (string) ($response->header('Content-Type') ?: 'application/pdf'),
+        ];
+    }
+
+    /**
      * Verify LIVE connectivity, credentials and allied company configuration
      * in strictly read-only mode.
      *
