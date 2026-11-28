@@ -420,21 +420,28 @@ watch(
                         <div v-if="quoteResult" class="alert alert-info mt-3 mb-0">
                             <div class="fw-semibold mb-1">Cotización estimada (Solo lectura)</div>
                             <div v-if="quoteResult.v_eps !== undefined || quoteResult.v_arl !== undefined" class="row g-2">
-                                <div class="col-6 col-sm-4">EPS: <strong>${{ Number(quoteResult.v_eps ?? 0).toLocaleString('es-CO') }}</strong></div>
+                                <div class="col-6 col-sm-4" :class="{ 'text-body-secondary text-decoration-line-through': (quoteResult.subsystems as Record<string, boolean> | undefined)?.eps === false }">
+                                    EPS: <strong>${{ Number(quoteResult.v_eps ?? 0).toLocaleString('es-CO') }}</strong>
+                                </div>
                                 <div class="col-6 col-sm-4">ARL: <strong>${{ Number(quoteResult.v_arl ?? 0).toLocaleString('es-CO') }}</strong></div>
-                                <div class="col-6 col-sm-4">CCF: <strong>${{ Number(quoteResult.v_ccf ?? 0).toLocaleString('es-CO') }}</strong></div>
-                                <div class="col-6 col-sm-4">AFP: <strong>${{ Number(quoteResult.v_pension ?? 0).toLocaleString('es-CO') }}</strong></div>
+                                <div class="col-6 col-sm-4" :class="{ 'text-body-secondary text-decoration-line-through': (quoteResult.subsystems as Record<string, boolean> | undefined)?.ccf === false }">
+                                    CCF: <strong>${{ Number(quoteResult.v_ccf ?? 0).toLocaleString('es-CO') }}</strong>
+                                </div>
+                                <div class="col-6 col-sm-4" :class="{ 'text-body-secondary text-decoration-line-through': (quoteResult.subsystems as Record<string, boolean> | undefined)?.afp === false }">
+                                    AFP: <strong>${{ Number(quoteResult.v_pension ?? 0).toLocaleString('es-CO') }}</strong>
+                                </div>
                                 <div class="col-6 col-sm-4">Plan: <strong>${{ Number(quoteResult.v_cuenta ?? 0).toLocaleString('es-CO') }}</strong></div>
                                 <div class="col-6 col-sm-4">
-                                    Total:
+                                    Total aplicable:
                                     <strong>
                                         ${{
-                                            (
-                                                Number(quoteResult.v_eps ?? 0) +
-                                                Number(quoteResult.v_arl ?? 0) +
-                                                Number(quoteResult.v_ccf ?? 0) +
-                                                Number(quoteResult.v_pension ?? 0) +
-                                                Number(quoteResult.v_cuenta ?? 0)
+                                            Number(
+                                                quoteResult.applicable_total ??
+                                                    Number(quoteResult.v_eps ?? 0) +
+                                                        Number(quoteResult.v_arl ?? 0) +
+                                                        Number(quoteResult.v_ccf ?? 0) +
+                                                        Number(quoteResult.v_pension ?? 0) +
+                                                        Number(quoteResult.v_cuenta ?? 0),
                                             ).toLocaleString('es-CO')
                                         }}
                                     </strong>

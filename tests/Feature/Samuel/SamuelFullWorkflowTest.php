@@ -1228,4 +1228,9 @@ test('UX & Source-of-Truth overhaul: SI/NO document slots, HTTPS PDF preview pro
         ->and($registered->affiliations()->count())->toBe(1)
         ->and($capturedRegisterAff['afda_numeroidentificacion'])->toBe('1099112233')
         ->and($capturedRegisterAff['afad_afp'])->toBe('NO');
+
+    // 6. CalculateAffiliation rejects missing plan cleanly with 422 (prevents Samuel HTTP 500)
+    $this->actingAs($admin)
+        ->postJson("/api/samuel/clients/{$staleClient->id}/calculate")
+        ->assertUnprocessable();
 });

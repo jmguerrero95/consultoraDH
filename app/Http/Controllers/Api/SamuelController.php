@@ -697,7 +697,7 @@ final class SamuelController extends Controller
 
             return response()->json(['quote' => $quote]);
         } catch (SamuelException $e) {
-            return response()->json(['message' => $e->getMessage()], 502);
+            return response()->json(['message' => $e->getMessage()], $e->isConfigurationError ? 422 : 502);
         }
     }
 

@@ -60,26 +60,58 @@ final class SamuelAffiliationService
      */
     public function calculateAffiliation(Client $localClient, array $overrides, User $actor): array
     {
-        $session = $this->client->authenticate(false, $actor);
+        $localClient->loadMissing('pilaProfile');
         $profile = $localClient->pilaProfile;
+        $plan = trim((string) ($overrides['plan'] ?? $profile?->samuel_plan_id ?? ''));
+        if ($plan === '') {
+            throw new SamuelException(
+                'Asigna y guarda primero el Plan comercial en la pestaña Datos PILA antes de cotizar.',
+                isConfigurationError: true,
+            );
+        }
+
+        $ibc = (int) ($overrides['ibc'] ?? $profile?->ibc_cop ?? SamuelPayloadSanitizer::DEFAULT_MIN_IBC_COP);
+        if ($ibc <= 0) {
+            throw new SamuelException(
+                'El valor del IBC debe ser mayor a cero para cotizar en Samuel.',
+                isConfigurationError: true,
+            );
+        }
+
+        $session = $this->client->authenticate(false, $actor);
         $rawArl = trim((string) ($overrides['porcearl'] ?? $profile?->arl_risk_class ?? '1'));
         $porceArl = self::ARL_RISK_PERCENTAGES[$rawArl] ?? $rawArl;
 
         $query = [
-            'ibc' => (string) ($overrides['ibc'] ?? $profile?->ibc_cop ?? SamuelPayloadSanitizer::DEFAULT_MIN_IBC_COP),
-            'plan' => (string) ($overrides['plan'] ?? $profile?->samuel_plan_id ?? ''),
+            'ibc' => (string) $ibc,
+            'plan' => $plan,
             'aliada' => $session->aliadaId,
             'porcearl' => $porceArl,
             'tercerocliente' => (string) ($overrides['tercerocliente'] ?? $profile?->samuel_client_tercero_id ?? ''),
             'terceroasesor' => (string) ($overrides['terceroasesor'] ?? $profile?->samuel_advisor_tercero_id ?? ''),
         ];
 
-        return $this->client->getOperativo(
+        $raw = $this->client->getOperativo(
             'Afiliaciones/CalcularAfiliacion',
             $query,
             actor: $actor,
             operation: 'affiliation.calculate',
         );
+
+        $epsOn = (bool) ($profile?->eps_enabled ?? true);
+        $afpOn = (bool) ($profile?->afp_enabled ?? true);
+        $ccfOn = (bool) ($profile?->ccf_enabled ?? true);
+
+        $applicableTotal = (int) ($raw['v_arl'] ?? 0)
+            + (int) ($raw['v_cuenta'] ?? 0)
+            + ($epsOn ? (int) ($raw['v_eps'] ?? 0) : 0)
+            + ($afpOn ? (int) ($raw['v_pension'] ?? 0) : 0)
+            + ($ccfOn ? (int) ($raw['v_ccf'] ?? 0) : 0);
+
+        return array_merge($raw, [
+            'subsystems' => ['eps' => $epsOn, 'afp' => $afpOn, 'ccf' => $ccfOn],
+            'applicable_total' => $applicableTotal,
+        ]);
     }
 
     /**
